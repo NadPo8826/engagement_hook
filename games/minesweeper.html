@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Minesweeper</title>
+<style>
+body{margin:0;background:#111;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;font-family:system-ui,sans-serif;color:#eee;user-select:none;}
+h2{margin:0 0 10px;font-size:28px;color:#f59e0b;letter-spacing:-1px;}
+#controls{display:flex;gap:16px;align-items:center;margin-bottom:12px;font-size:13px;}
+#controls label{display:flex;align-items:center;gap:4px;cursor:pointer;}
+#controls input[type=radio]{accent-color:#f59e0b;cursor:pointer;}
+#hud{display:flex;align-items:center;justify-content:space-between;width:100%;max-width:900px;background:#1a1a1a;border:1px solid #2e2e2e;border-radius:6px;padding:6px 14px;box-sizing:border-box;margin-bottom:10px;font-size:15px;font-weight:700;min-width:260px;}
+#mine-count{min-width:52px;}
+#timer{min-width:52px;text-align:right;}
+#reset-btn{font-size:22px;background:#2a2a2a;border:1px solid #3a3a3a;border-radius:6px;cursor:pointer;padding:2px 10px;line-height:1.3;transition:background .15s;}
+#reset-btn:hover{background:#333;}
+#grid-wrap{overflow:auto;max-width:98vw;}
+table{border-collapse:collapse;border-spacing:0;}
+td{padding:0;}
+.cell{width:28px;height:28px;box-sizing:border-box;border:1px solid #3a3a3a;background:#2a2a2a;cursor:pointer;font-size:13px;font-weight:700;text-align:center;line-height:28px;outline:none;display:block;transition:background .08s;}
+.cell.revealed{background:#1a1a1a;cursor:default;border-color:#252525;}
+.cell.exploded{background:#8b0000;cursor:default;border-color:#a00;}
+.cell.flag{background:#2a2a2a;}
+.cell.wrong{background:#2a2a2a;color:#ff4444;}
+.cell:not(.revealed):not(.exploded):hover{background:#333;}
+.n1{color:#5b8dd9;} .n2{color:#4caf50;} .n3{color:#e57373;}
+.n4{color:#9c27b0;} .n5{color:#b71c1c;} .n6{color:#009688;}
+.n7{color:#222;} .n8{color:#888;}
+</style>
+</head>
+<body>
+<h2>Minesweeper</h2>
+<div id="controls">
+  <label><input type="radio" name="diff" value="easy" checked> Easy (9x9)</label>
+  <label><input type="radio" name="diff" value="medium"> Medium (16x16)</label>
+  <label><input type="radio" name="diff" value="hard"> Hard (16x30)</label>
+</div>
+<div id="hud">
+  <span id="mine-count">&#x1F6A9; 10</span>
+  <button id="reset-btn">&#x1F60A;</button>
+  <span id="timer">&#x23F1; 0</span>
+</div>
+<div id="grid-wrap"><table id="grid"></table></div>
+<script>
+const DIFF={easy:{r:9,c:9,m:10},medium:{r:16,c:16,m:40},hard:{r:16,c:30,m:99}};
+let rows,cols,totalMines,board,revealed,flags,questions,started,over,won,paused,timerVal,timerInt,flagCount;
+
+function getDiff(){return DIFF[document.querySelector('input[name=diff]:checked').value];}
+
+function submitScore(val) {
+  const diffKey = document.querySelector('input[name=diff]:checked').value;
+  fetch('/api/scores', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ game: 'minesweeper_' + diffKey, score: val, date: new Date().toISOString() })
+  }).then(r => r.json()).then(d => {
+    window.parent.postMessage({ type: 'gamezone:score-submitted', rank: d.rank, score: val }, '*');
+  }).catch(() => {});
+}
+
+function idx(r,c){return r*cols+c;}
+function inBounds(r,c){return r>=0&&r<rows&&c>=0&&c<cols;}
+const DIRS=[[-1,-1],[-1,0],[-1,1],[0,-1],[0,1],[1,-1],[1,0],[1,1]];
+
+function neighbors(r,c){return DIRS.map(([dr,dc])=>[r+dr,c+dc]).filter(([nr,nc])=>inBounds(nr,nc));}
+
+function initBoard(){
+  const d=getDiff();rows=d.r;cols=d.c;totalMines=d.m;
+  board=Array(rows*cols).fill(0);
+  revealed=Array(rows*cols).fill(false);
+  flags=Array(rows*cols).fill(false);
+  questions=Array(rows*cols).fill(false);
+  started=false;over=false;won=false;paused=false;flagCount=0;timerVal=0;
+  clearInterval(timerInt);
+  document.getElementById('mine-count').textContent='\u{1F6A9} '+totalMines;
+  document.getElementById('timer').textContent='\u{23F1} 0';
+  document.getElementById('reset-btn').textContent='\u{1F60A}';
+  renderGrid();
+}
+
+function placeMines(safeR,safeC){
+  const safeCells=new Set([idx(safeR,safeC),...neighbors(safeR,safeC).map(([r,c])=>idx(r,c))]);
+  const candidates=[];
+  for(let i=0;i<rows*cols;i++) if(!safeCells.has(i)) candidates.push(i);
+  for(let i=candidates.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[candidates[i],candidates[j]]=[candidates[j],candidates[i]];}
+  for(let i=0;i<totalMines;i++) board[candidates[i]]=-1;
+  for(let r=0;r<rows;r++) for(let c=0;c<cols;c++) if(board[idx(r,c)]!==-1)
+    board[idx(r,c)]=neighbors(r,c).filter(([nr,nc])=>board[idx(nr,nc)]===-1).length;
+}
+
+function startTimer(){
+  clearInterval(timerInt);
+  timerInt=setInterval(()=>{
+    if(!paused&&!over){timerVal++;document.getElementById('timer').textContent='\u{23F1} '+timerVal;}
+  },1000);
+}
+
+function reveal(r,c){
+  if(!inBounds(r,c)||revealed[idx(r,c)]||flags[idx(r,c)]||questions[idx(r,c)]) return;
+  revealed[idx(r,c)]=true;
+  if(board[idx(r,c)]===0) neighbors(r,c).forEach(([nr,nc])=>reveal(nr,nc));
+}
+
+function checkWin(){
+  const unrevealed=revealed.filter(v=>!v).length;
+  if(unrevealed===totalMines){
+    won=true;over=true;clearInterval(timerInt);submitScore(timerVal);
+    document.getElementById('reset-btn').textContent='\u{1F60E}';
+    for(let i=0;i<rows*cols;i++) if(board[i]===-1&&!flags[i]){flags[i]=true;flagCount++;}
+    document.getElementById('mine-count').textContent='\u{1F6A9} 0';
+    renderGrid();
+  }
+}
+
+function triggerLoss(r,c){
+  over=true;clearInterval(timerInt);
+  document.getElementById('reset-btn').textContent='\u{1F480}';
+  for(let i=0;i<rows*cols;i++){
+    if(board[i]===-1&&!flags[i]) revealed[i]=true;
+    if(flags[i]&&board[i]!==-1) questions[i]=true;
+  }
+  revealed[idx(r,c)]=true;
+  renderGrid();
+  getCell(r,c).classList.add('exploded');
+}
+
+function getCell(r,c){return document.querySelector(`[data-r="${r}"][data-c="${c}"]`);}
+
+function cellContent(r,c){
+  const i=idx(r,c);
+  if(flags[i]&&!won&&board[i]!==-1&&over) return '❌';
+  if(flags[i]) return '\u{1F6A9}';
+  if(questions[i]) return '?';
+  if(!revealed[i]) return '';
+  if(board[i]===-1) return '\u{1F4A5}';
+  return board[i]>0?board[i]:'';
+}
+
+function renderGrid(){
+  const table=document.getElementById('grid');
+  table.innerHTML='';
+  for(let r=0;r<rows;r++){
+    const tr=document.createElement('tr');
+    for(let c=0;c<cols;c++){
+      const td=document.createElement('td');
+      const btn=document.createElement('button');
+      btn.className='cell';
+      btn.dataset.r=r;btn.dataset.c=c;
+      const i=idx(r,c);
+      if(revealed[i]){
+        btn.classList.add('revealed');
+        if(board[i]>0) btn.classList.add('n'+board[i]);
+      }
+      if(flags[i]&&board[i]!==-1&&over) btn.classList.add('wrong');
+      btn.textContent=cellContent(r,c);
+      btn.addEventListener('click',handleClick);
+      btn.addEventListener('contextmenu',handleRightClick);
+      td.appendChild(btn);tr.appendChild(td);
+    }
+    table.appendChild(tr);
+  }
+}
+
+function updateCell(r,c){
+  const btn=getCell(r,c);
+  if(!btn) return;
+  const i=idx(r,c);
+  btn.className='cell';
+  if(revealed[i]){
+    btn.classList.add('revealed');
+    if(board[i]>0) btn.classList.add('n'+board[i]);
+  }
+  if(flags[i]&&board[i]!==-1&&over) btn.classList.add('wrong');
+  btn.textContent=cellContent(r,c);
+}
+
+function handleClick(e){
+  if(over||paused) return;
+  const r=+e.target.dataset.r,c=+e.target.dataset.c,i=idx(r,c);
+  if(flags[i]||questions[i]||revealed[i]) return;
+  if(!started){started=true;placeMines(r,c);startTimer();}
+  if(board[i]===-1){triggerLoss(r,c);return;}
+  const toReveal=[];
+  const stack=[[r,c]];
+  while(stack.length){
+    const[sr,sc]=stack.pop();const si=idx(sr,sc);
+    if(revealed[si]||flags[si]||questions[si]) continue;
+    revealed[si]=true;toReveal.push([sr,sc]);
+    if(board[si]===0) neighbors(sr,sc).forEach(([nr,nc])=>stack.push([nr,nc]));
+  }
+  toReveal.forEach(([tr2,tc])=>updateCell(tr2,tc));
+  checkWin();
+}
+
+function handleRightClick(e){
+  e.preventDefault();
+  if(over||paused) return;
+  const r=+e.target.dataset.r,c=+e.target.dataset.c,i=idx(r,c);
+  if(revealed[i]) return;
+  if(!flags[i]&&!questions[i]){flags[i]=true;flagCount++;questions[i]=false;}
+  else if(flags[i]){flags[i]=false;flagCount--;questions[i]=true;}
+  else{questions[i]=false;}
+  document.getElementById('mine-count').textContent='\u{1F6A9} '+(totalMines-flagCount);
+  updateCell(r,c);
+}
+
+document.getElementById('reset-btn').addEventListener('click',initBoard);
+document.querySelectorAll('input[name=diff]').forEach(r=>r.addEventListener('change',initBoard));
+
+window.addEventListener('message',e=>{
+  if(e.data==='gamezone:pause'){paused=true;}
+  if(e.data==='gamezone:resume'){paused=false;}
+});
+document.addEventListener('visibilitychange',()=>{paused=document.hidden;});
+
+initBoard();
+</script>
+</body>
+</html>

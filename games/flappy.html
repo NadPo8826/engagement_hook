@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Flappy Bird</title>
+<style>
+  body { margin:0; background:#0f172a; display:flex; flex-direction:column; align-items:center; justify-content:center; min-height:100vh; font-family:system-ui,sans-serif; }
+  canvas { display:block; border-radius:6px; }
+</style>
+</head>
+<body>
+<canvas id="c" width="400" height="520"></canvas>
+<script>
+const cv = document.getElementById('c'), cx = cv.getContext('2d');
+const W = 400, H = 520, GROUND = 480, BIRD_W = 34, BIRD_H = 26;
+const GAP_START = 160, GAP_MIN = 90, SPEED_MAX = 6;
+let state = 'ready', score = 0, best = 0;
+fetch('/api/scores?game=flappy').then(r => r.json()).then(d => {
+  if (d.entries && d.entries[0]) best = d.entries[0].score;
+}).catch(() => {});
+let by, bvy, pipes, spawnTimer, speed, gap, spawnInterval;
+let paused = false, autoPaused = false;
+
+const stars = Array.from({length: 13}, () => ({
+  x: Math.random()*W, y: Math.random()*GROUND*0.7, r: Math.random()*1.4+0.4, t: Math.random()*Math.PI*2
+}));
+
+function submitScore(val) {
+  fetch('/api/scores', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ game: 'flappy', score: val, date: new Date().toISOString() })
+  }).then(r => r.json()).then(d => {
+    if (d.entries && d.entries[0]) best = d.entries[0].score;
+    window.parent.postMessage({ type: 'gamezone:score-submitted', rank: d.rank, score: val }, '*');
+  }).catch(() => {});
+}
+
+function difficultyFor(s) {
+  const tier = Math.floor(s / 8);
+  return {
+    speed:    Math.min(2.0 + tier * 0.25, SPEED_MAX),
+    gap:      Math.max(GAP_START - tier * 10, GAP_MIN),
+    interval: Math.max(1700 - tier * 80, 1000),
+  };
+}
+
+function reset() {
+  by = H / 2; bvy = 0; pipes = []; spawnTimer = 0; score = 0;
+  ({ speed, gap, interval: spawnInterval } = difficultyFor(0));
+}
+
+function doPause(auto = false) {
+  if (paused || state !== 'playing') return;
+  paused = true; autoPaused = auto;
+}
+function doResume(onlyIfAuto = false) {
+  if (!paused) return;
+  if (onlyIfAuto && !autoPaused) return;
+  paused = false; autoPaused = false;
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) doPause(true); });
+window.addEventListener('message', e => {
+  if (e.data === 'gamezone:pause')  doPause(true);
+  if (e.data === 'gamezone:resume') doResume(true);
+});
+
+function flap() {
+  if (state === 'playing' && !paused) { bvy = -5.2; return; }
+  if (state === 'ready')  { state = 'playing'; bvy = -5.2; }
+  if (state === 'dead')   { reset(); state = 'playing'; }
+}
+
+document.addEventListener('keydown', e => {
+  if (e.code === 'Space' || e.code === 'ArrowUp') { e.preventDefault(); flap(); }
+  if ((e.key === 'P' || e.key === 'p') && state === 'playing') {
+    paused ? doResume() : doPause();
+  }
+});
+cv.addEventListener('click', flap);
+
+function spawnPipe() {
+  const top = 60 + Math.random() * (GROUND - gap - 120);
+  pipes.push({ x: W, top, scored: false });
+}
+
+function drawSky(t) {
+  const g = cx.createLinearGradient(0, 0, 0, GROUND);
+  g.addColorStop(0, '#0f172a'); g.addColorStop(1, '#1e3a5f');
+  cx.fillStyle = g; cx.fillRect(0, 0, W, GROUND);
+  stars.forEach(s => {
+    const a = 0.5 + 0.5 * Math.sin(t * 0.001 + s.t);
+    cx.globalAlpha = a; cx.fillStyle = '#fff';
+    cx.beginPath(); cx.arc(s.x, s.y, s.r, 0, Math.PI*2); cx.fill();
+  });
+  cx.globalAlpha = 1;
+}
+
+function drawGround() {
+  cx.fillStyle = '#2d3748'; cx.fillRect(0, GROUND, W, H - GROUND);
+  cx.fillStyle = '#374151'; cx.fillRect(0, GROUND, W, 6);
+}
+
+function drawPipe(p) {
+  const CAP = 12, CW = 52, CAPW = 60;
+  cx.fillStyle = '#16a34a';
+  cx.fillRect(p.x + (CAPW - CW) / 2, 0, CW, p.top - CAP);
+  cx.fillStyle = '#15803d';
+  cx.fillRect(p.x, p.top - CAP, CAPW, CAP);
+  cx.fillStyle = '#16a34a';
+  cx.fillRect(p.x + (CAPW - CW) / 2, p.top + gap + CAP, CW, GROUND - p.top - gap - CAP);
+  cx.fillStyle = '#15803d';
+  cx.fillRect(p.x, p.top + gap, CAPW, CAP);
+}
+
+function drawBird(y) {
+  const bx = 80, cy2 = y;
+  cx.save(); cx.translate(bx, cy2);
+  const tilt = Math.max(-0.4, Math.min(0.8, bvy * 0.06));
+  cx.rotate(tilt);
+  cx.fillStyle = '#fbbf24';
+  cx.beginPath(); cx.ellipse(0, 0, BIRD_W/2, BIRD_H/2, 0, 0, Math.PI*2); cx.fill();
+  cx.fillStyle = '#f59e0b';
+  cx.beginPath(); cx.ellipse(-2, 4, BIRD_W/2 - 4, BIRD_H/2 - 5, 0.2, 0, Math.PI*2); cx.fill();
+  cx.fillStyle = '#f97316';
+  cx.beginPath(); cx.moveTo(BIRD_W/2 - 2, -3); cx.lineTo(BIRD_W/2 + 9, 0); cx.lineTo(BIRD_W/2 - 2, 4); cx.closePath(); cx.fill();
+  cx.fillStyle = '#fff';
+  cx.beginPath(); cx.arc(5, -6, 6, 0, Math.PI*2); cx.fill();
+  cx.fillStyle = '#1e293b';
+  cx.beginPath(); cx.arc(7, -6, 3, 0, Math.PI*2); cx.fill();
+  cx.restore();
+}
+
+function drawOverlay(title, lines) {
+  cx.fillStyle = 'rgba(0,0,0,0.55)'; cx.fillRect(60, H/2 - 90, W - 120, 180);
+  cx.fillStyle = '#fff'; cx.font = 'bold 30px system-ui'; cx.textAlign = 'center';
+  cx.fillText(title, W/2, H/2 - 44);
+  cx.font = '18px system-ui';
+  lines.forEach((l, i) => { cx.fillStyle = i === 0 ? '#fbbf24' : '#94a3b8'; cx.fillText(l, W/2, H/2 - 4 + i * 28); });
+}
+
+function drawScore() {
+  cx.fillStyle = '#fff'; cx.font = 'bold 32px system-ui'; cx.textAlign = 'center';
+  cx.fillText(score, W/2, 48);
+  const tier = Math.floor(score / 8);
+  if (tier > 0) {
+    cx.font = '13px system-ui'; cx.fillStyle = 'rgba(251,191,36,0.85)';
+    cx.fillText(`Lv ${tier}`, W/2, 68);
+  }
+}
+
+let last = 0;
+function loop(ts) {
+  requestAnimationFrame(loop);
+  const dt = Math.min(ts - last, 50); last = ts;
+
+  drawSky(ts); drawGround();
+
+  if (state === 'playing' && !paused) {
+    bvy += 0.26; by += bvy;
+    spawnTimer -= dt;
+    if (spawnTimer <= 0) { spawnPipe(); spawnTimer = spawnInterval; }
+
+    pipes.forEach(p => {
+      p.x -= speed;
+      if (!p.scored && p.x + 60 < 80) {
+        score++; p.scored = true;
+        if (score % 8 === 0) ({ speed, gap, interval: spawnInterval } = difficultyFor(score));
+      }
+    });
+    pipes = pipes.filter(p => p.x > -70);
+
+    const bx = 80, margin = 3;
+    const hitGround = by + BIRD_H/2 >= GROUND;
+    const hitCeil   = by - BIRD_H/2 <= 0;
+    const hitPipe   = pipes.some(p => {
+      const inX = bx + BIRD_W/2 - margin > p.x + margin && bx - BIRD_W/2 + margin < p.x + 60 - margin;
+      const inY = by - BIRD_H/2 + margin < p.top || by + BIRD_H/2 - margin > p.top + gap;
+      return inX && inY;
+    });
+    if (hitGround || hitCeil || hitPipe) {
+      if (score > best) best = score;
+      if (score > 0) submitScore(score);
+      state = 'dead';
+    }
+  }
+
+  pipes.forEach(drawPipe);
+  drawBird(by);
+  drawScore();
+
+  if (state === 'ready') {
+    drawOverlay('Flappy Bird', [`Best: ${best}`, 'Tap / Space to start']);
+  } else if (state === 'dead') {
+    drawOverlay('Game Over', [`Score: ${score}  Best: ${best}`, 'Tap / Space to retry']);
+  } else if (paused) {
+    cx.fillStyle = 'rgba(0,0,0,0.45)'; cx.fillRect(0, 0, W, H);
+    cx.fillStyle = '#fff'; cx.font = 'bold 36px system-ui'; cx.textAlign = 'center';
+    cx.fillText('PAUSED', W/2, H/2 - 16);
+    cx.font = '16px system-ui'; cx.fillStyle = '#94a3b8';
+    cx.fillText('P to resume', W/2, H/2 + 18);
+  }
+}
+
+reset();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

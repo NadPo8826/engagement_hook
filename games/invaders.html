@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Space Invaders</title>
+<style>
+  body { margin: 0; background: #000; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; font-family: monospace; }
+  canvas { display: block; image-rendering: pixelated; }
+</style>
+</head>
+<body>
+<canvas id="c" tabindex="0"></canvas>
+<script>
+const W = 480, H = 560;
+const canvas = document.getElementById('c');
+const ctx    = canvas.getContext('2d');
+canvas.width = W; canvas.height = H;
+canvas.focus();
+
+// --- constants ---
+const COLS = 10, AW = 32, AH = 22, APAD = 10;
+const GRID_W = COLS * (AW + APAD) - APAD;
+const PW = 36, PH = 20;
+const BW = 4,  BH = 12;
+const PLAYER_Y = H - 52;
+const SHIELD_Y = 380;
+const SHIELD_BLOCK = 8;
+const COLORS = ['#e11d48', '#f59e0b', '#22c55e', '#38bdf8', '#a855f7'];
+
+const LEVEL_CONFIG = [
+  { rows: 3, stepBase: 650, shootInterval: 1600, shootRange: 900 },
+  { rows: 4, stepBase: 520, shootInterval: 1300, shootRange: 750 },
+  { rows: 4, stepBase: 420, shootInterval: 1050, shootRange: 620 },
+  { rows: 5, stepBase: 340, shootInterval: 850,  shootRange: 500 },
+  { rows: 5, stepBase: 260, shootInterval: 680,  shootRange: 400 },
+];
+
+function getLevelCfg(lvl) {
+  const base = LEVEL_CONFIG[Math.min(lvl - 1, LEVEL_CONFIG.length - 1)];
+  if (lvl <= LEVEL_CONFIG.length) return { ...base };
+  const extra = lvl - LEVEL_CONFIG.length;
+  return { ...base, stepBase: Math.max(80, Math.round(base.stepBase * Math.pow(0.85, extra))) };
+}
+
+// --- stars ---
+const STARS = Array.from({ length: 60 }, () => ({
+  x: Math.random() * W,
+  y: Math.random() * H,
+  r: Math.random() * 1.5 + 0.3,
+  phase: Math.random() * Math.PI * 2,
+  speed: Math.random() * 0.002 + 0.001,
+}));
+
+// --- shield blueprint (5 cols x 3 rows of 8px blocks, arch cutout at bottom-center 3) ---
+function buildShieldBlocks(ox, oy) {
+  const blocks = [];
+  for (let r = 0; r < 3; r++) {
+    for (let c = 0; c < 5; c++) {
+      if (r === 2 && c >= 1 && c <= 3) continue; // arch cutout
+      blocks.push({ x: ox + c * SHIELD_BLOCK, y: oy + r * SHIELD_BLOCK, alive: true });
+    }
+  }
+  return blocks;
+}
+
+// --- state ---
+let player, aliens, pBullets, aBullets, shields, explosions, mystery;
+let score, lives, state, paused, autoPaused, level, levelOverlay, levelOverlayTimer;
+let keys = {};
+let alienDir, alienStepTimer, alienStepInterval, alienDropQueued, alienShootTimer;
+let animClock, frame, lastTime;
+
+function buildAliens(cfg) {
+  const startX = (W - GRID_W) / 2;
+  const startY = 60;
+  const result = [];
+  for (let r = 0; r < cfg.rows; r++)
+    for (let c = 0; c < COLS; c++)
+      result.push({ x: startX + c * (AW + APAD), y: startY + r * (AH + APAD), alive: true, animFrame: 0, row: r });
+  return result;
+}
+
+function buildShields() {
+  const count = 4;
+  const spacing = W / (count + 1);
+  const result = [];
+  for (let i = 0; i < count; i++) {
+    const ox = Math.round(spacing * (i + 1) - (5 * SHIELD_BLOCK) / 2);
+    result.push(...buildShieldBlocks(ox, SHIELD_Y));
+  }
+  return result;
+}
+
+function initLevel(lvl) {
+  const cfg = getLevelCfg(lvl);
+  aliens = buildAliens(cfg);
+  shields = buildShields();
+  alienDir = 1;
+  alienStepInterval = cfg.stepBase;
+  alienStepTimer = cfg.stepBase;
+  alienDropQueued = false;
+  alienShootTimer = cfg.shootInterval + Math.random() * cfg.shootRange;
+  pBullets = [];
+  aBullets = [];
+  explosions = [];
+  mystery = null;
+}
+
+function submitScore(val) {
+  fetch('/api/scores', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ game: 'invaders', score: val, date: new Date().toISOString() })
+  }).then(r => r.json()).then(d => {
+    window.parent.postMessage({ type: 'gamezone:score-submitted', rank: d.rank, score: val }, '*');
+  }).catch(() => {});
+}
+
+function init() {
+  score = 0; lives = 3; level = 1;
+  state = 'play'; paused = false; autoPaused = false;
+  levelOverlay = null; levelOverlayTimer = 0;
+  player = { x: W / 2 - PW / 2, y: PLAYER_Y, cooldown: 0 };
+  animClock = 0;
+  lastTime = 0;
+  initLevel(1);
+  cancelAnimationFrame(frame);
+  loop();
+}
+
+// --- pause / resume (preserved interface) ---
+function doPause(auto = false) {
+  if (state !== 'play' || paused) return;
+  paused = true; autoPaused = auto;
+}
+function doResume(onlyIfAuto = false) {
+  if (!paused) return;
+  if (onlyIfAuto && !autoPaused) return;
+  paused = false; autoPaused = false;
+}
+
+document.addEventListener('visibilitychange', () => { if (document.hidden) doPause(true); });
+window.addEventListener('message', e => {
+  if (e.data === 'gamezone:pause')  doPause(true);
+  if (e.data === 'gamezone:resume') doResume(true);
+});
+
+// --- drawing helpers ---
+function drawStars(t) {
+  STARS.forEach(s => {
+    const alpha = 0.45 + 0.55 * Math.sin(s.phase + t * s.speed * 1000);
+    ctx.fillStyle = `rgba(255,255,255,${alpha.toFixed(2)})`;
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+    ctx.fill();
+  });
+}
+
+// pixel-art alien shapes — row selects style, f is 0/1 animation frame
+function drawAlien(x, y, row, f) {
+  ctx.fillStyle = COLORS[Math.min(row, COLORS.length - 1)];
+  ctx.save();
+  ctx.translate(Math.round(x + AW / 2), Math.round(y + AH / 2));
+  const p = (dx, dy, w, h) => ctx.fillRect(dx, dy, w, h);
+  const e = (dx, dy, w, h) => ctx.clearRect(dx, dy, w, h);
+
+  if (row === 0) {
+    // squid: round body, short arms
+    p(-7, -9, 14, 14);
+    p(-9, -3, 3, 6); p(6, -3, 3, 6);               // side nubs
+    p(f ? -11 : -9, 3, 5, 5); p(f ? 6 : 4, 3, 5, 5); // waving legs
+    e(-4, -9, 3, 4); e(1, -9, 3, 4);                 // eye sockets
+    p(-3, -8, 2, 2); p(2, -8, 2, 2);                 // eyes
+  } else if (row === 1) {
+    // crab: wide body, claws
+    p(-9, -7, 18, 12);
+    p(-13, -3, 4, 8); p(9, -3, 4, 8);
+    p(f ? -16 : -14, 1, 4, 4); p(f ? 12 : 10, 1, 4, 4);
+    e(-6, -7, 4, 5); e(2, -7, 4, 5);
+    p(-5, -6, 3, 3); p(3, -6, 3, 3);
+  } else if (row === 2) {
+    // octopus: tall, tentacles
+    p(-8, -8, 16, 13);
+    p(f ? -14 : -12, -2, 6, 4); p(f ? 8 : 6, -2, 6, 4);
+    p(-12, 4, 3, 6); p(-5, 4, 3, 6); p(2, 4, 3, 6); p(9, 4, 3, 6);
+    e(-5, -8, 4, 5); e(1, -8, 4, 5);
+    p(-4, -7, 3, 3); p(2, -7, 3, 3);
+  } else if (row === 3) {
+    // drone: thin, angular
+    p(-6, -8, 12, 10);
+    p(-10, -4, 4, 6); p(6, -4, 4, 6);
+    p(f ? -13 : -12, 0, 4, 3); p(f ? 9 : 8, 0, 4, 3);
+    p(-4, 2, 3, 5); p(1, 2, 3, 5);
+    e(-4, -8, 3, 4); e(1, -8, 3, 4);
+    p(-3, -7, 2, 2); p(2, -7, 2, 2);
+  } else {
+    // row 4+ (purple, boss-ish)
+    p(-10, -9, 20, 16);
+    p(-14, -5, 4, 8); p(10, -5, 4, 8);
+    p(f ? -16 : -14, 1, 5, 4); p(f ? 11 : 9, 1, 5, 4);
+    e(-7, -9, 5, 5); e(2, -9, 5, 5);
+    p(-6, -8, 4, 3); p(3, -8, 4, 3);
+  }
+  ctx.restore();
+}
+
+function drawPlayer(x, y) {
+  ctx.fillStyle = '#a3e635';
+  ctx.beginPath();
+  ctx.moveTo(x + PW / 2, y);
+  ctx.lineTo(x + PW, y + PH);
+  ctx.lineTo(x, y + PH);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillRect(x + PW / 2 - 3, y - 6, 6, 8);
+}
+
+function drawMiniPlayer(x, y) {
+  ctx.fillStyle = '#a3e635';
+  ctx.beginPath();
+  ctx.moveTo(x + 10, y); ctx.lineTo(x + 20, y + 12); ctx.lineTo(x, y + 12);
+  ctx.closePath(); ctx.fill();
+  ctx.fillRect(x + 7, y - 4, 6, 6);
+}
+
+function drawShields() {
+  ctx.fillStyle = '#22c55e';
+  shields.forEach(b => { if (b.alive) ctx.fillRect(b.x, b.y, SHIELD_BLOCK - 1, SHIELD_BLOCK - 1); });
+}
+
+function drawMystery() {
+  if (!mystery || !mystery.alive) return;
+  ctx.fillStyle = '#dc2626';
+  const mx = Math.round(mystery.x), my = 28;
+  // UFO shape
+  ctx.beginPath(); ctx.ellipse(mx, my + 6, 16, 6, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillRect(mx - 8, my, 16, 7);
+  ctx.beginPath(); ctx.ellipse(mx, my, 7, 5, 0, 0, Math.PI * 2); ctx.fill();
+  // flash on hit
+  if (mystery.flashTimer > 0) {
+    ctx.fillStyle = `rgba(255,255,255,${mystery.flashTimer / 300})`;
+    ctx.beginPath(); ctx.ellipse(mx, my + 4, 18, 8, 0, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+function drawExplosions() {
+  explosions.forEach(ex => {
+    const age = ex.maxAge - ex.age;
+    const alpha = ex.age / ex.maxAge;
+    ex.particles.forEach(p => {
+      ctx.fillStyle = `rgba(${p.r},${p.g},${p.b},${alpha.toFixed(2)})`;
+      ctx.fillRect(Math.round(ex.x + p.dx * age * 0.07), Math.round(ex.y + p.dy * age * 0.07), 3, 3);
+    });
+  });
+}
+
+function spawnExplosion(x, y, colorHex) {
+  const hex = colorHex.replace('#', '');
+  const r = parseInt(hex.slice(0, 2), 16);
+  const g = parseInt(hex.slice(2, 4), 16);
+  const b = parseInt(hex.slice(4, 6), 16);
+  const particles = Array.from({ length: 8 }, (_, i) => {
+    const angle = (i / 8) * Math.PI * 2 + Math.random() * 0.4;
+    return { dx: Math.cos(angle), dy: Math.sin(angle), r, g, b };
+  });
+  explosions.push({ x, y, age: 400, maxAge: 400, particles });
+}
+
+// --- queries ---
+function liveAliens() { return aliens.filter(a => a.alive); }
+function leftmostX()  { return Math.min(...liveAliens().map(a => a.x)); }
+function rightmostX() { return Math.max(...liveAliens().map(a => a.x + AW)); }
+
+function bulletHitsShield(bx, by, bw, bh) {
+  for (let i = 0; i < shields.length; i++) {
+    const s = shields[i];
+    if (!s.alive) continue;
+    if (bx < s.x + SHIELD_BLOCK && bx + bw > s.x && by < s.y + SHIELD_BLOCK && by + bh > s.y) {
+      s.alive = false;
+      return true;
+    }
+  }
+  return false;
+}
+
+// --- update ---
+function update(dt) {
+  if (paused) return;
+
+  animClock += dt;
+
+  // level overlay countdown
+  if (levelOverlay) {
+    levelOverlayTimer -= dt;
+    if (levelOverlayTimer <= 0) {
+      levelOverlay = null;
+      state = 'play';
+    }
+    return;
+  }
+
+  if (state !== 'play') return;
+
+  // player movement
+  const spd = 4;
+  if (keys['ArrowLeft']  || keys['a']) player.x = Math.max(0, player.x - spd);
+  if (keys['ArrowRight'] || keys['d']) player.x = Math.min(W - PW, player.x + spd);
+
+  // player shoot
+  if (player.cooldown > 0) player.cooldown -= dt;
+  if ((keys[' '] || keys['ArrowUp']) && player.cooldown <= 0 && pBullets.length < 3) {
+    pBullets.push({ x: player.x + PW / 2 - BW / 2, y: player.y - BH });
+    player.cooldown = 260;
+  }
+
+  // move player bullets
+  pBullets = pBullets.filter(b => { b.y -= 9; return b.y > -BH; });
+
+  // alien step
+  alienStepTimer -= dt;
+  if (alienStepTimer <= 0) {
+    const live = liveAliens();
+    const speedup = Math.max(80, alienStepInterval - (COLS * getLevelCfg(level).rows - live.length) * 4);
+    alienStepTimer = speedup;
+    if (alienDropQueued) {
+      aliens.forEach(a => { if (a.alive) a.y += 16; });
+      alienDir *= -1; alienDropQueued = false;
+    } else {
+      const step = 8;
+      aliens.forEach(a => { if (a.alive) { a.x += alienDir * step; a.animFrame ^= 1; } });
+      if (rightmostX() >= W - 6 || leftmostX() <= 6) alienDropQueued = true;
+    }
+  }
+
+  // alien shoot
+  alienShootTimer -= dt;
+  if (alienShootTimer <= 0) {
+    const cfg = getLevelCfg(level);
+    alienShootTimer = cfg.shootInterval * 0.6 + Math.random() * cfg.shootRange * 0.8;
+    const live = liveAliens();
+    if (live.length) {
+      const a = live[Math.floor(Math.random() * live.length)];
+      aBullets.push({ x: a.x + AW / 2 - 2, y: a.y + AH });
+    }
+  }
+
+  // move alien bullets
+  aBullets = aBullets.filter(b => { b.y += 5; return b.y < H; });
+
+  // mystery ship spawn
+  if (!mystery) {
+    if (!mystery) mystery = null; // satisfied by timing below
+  }
+  if (!mystery && Math.random() < dt * 0.00003) {
+    mystery = { x: -20, dir: 1, alive: true, flashTimer: 0, points: 100 + Math.floor(Math.random() * 5) * 50 };
+  }
+  if (mystery) {
+    if (mystery.alive) {
+      mystery.x += mystery.dir * 2.5;
+      if (mystery.flashTimer > 0) mystery.flashTimer -= dt;
+      if (mystery.x > W + 30) mystery = null;
+    }
+  }
+
+  // update explosions
+  explosions = explosions.filter(ex => { ex.age -= dt; return ex.age > 0; });
+
+  // player bullets vs aliens
+  pBullets = pBullets.filter(b => {
+    // check shields first
+    if (bulletHitsShield(b.x, b.y, BW, BH)) return false;
+    // mystery ship
+    if (mystery && mystery.alive) {
+      const mx = mystery.x, my = 22;
+      if (b.x < mx + 16 && b.x + BW > mx - 16 && b.y < my + 12 && b.y + BH > my) {
+        score += mystery.points;
+        mystery.alive = false;
+        mystery.flashTimer = 300;
+        spawnExplosion(mx, my + 6, '#dc2626');
+        setTimeout(() => { mystery = null; }, 400);
+        return false;
+      }
+    }
+    for (const a of aliens) {
+      if (!a.alive) continue;
+      if (b.x < a.x + AW && b.x + BW > a.x && b.y < a.y + AH && b.y + BH > a.y) {
+        a.alive = false;
+        score += (COLORS.length - 1 - Math.min(a.row, COLORS.length - 2)) * 10 + 10;
+        spawnExplosion(a.x + AW / 2, a.y + AH / 2, COLORS[Math.min(a.row, COLORS.length - 1)]);
+        return false;
+      }
+    }
+    return true;
+  });
+
+  // alien bullets vs shields and player
+  aBullets = aBullets.filter(b => {
+    if (bulletHitsShield(b.x, b.y, 4, 8)) return false;
+    if (b.x < player.x + PW && b.x + 4 > player.x && b.y < player.y + PH && b.y + 8 > player.y) {
+      lives--;
+      spawnExplosion(player.x + PW / 2, player.y + PH / 2, '#a3e635');
+      player.x = W / 2 - PW / 2;
+      if (lives <= 0) { submitScore(score); state = 'over'; }
+      return false;
+    }
+    return true;
+  });
+
+  // aliens reach player row
+  if (liveAliens().some(a => a.y + AH >= PLAYER_Y)) { submitScore(score); state = 'over'; return; }
+
+  // wave cleared
+  if (liveAliens().length === 0) {
+    score += level * 200;
+    level++;
+    initLevel(level);
+    levelOverlay = level;
+    levelOverlayTimer = 2000;
+  }
+}
+
+// --- draw ---
+function draw(ts) {
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, W, H);
+
+  drawStars(ts);
+  drawShields();
+
+  aliens.forEach(a => { if (a.alive) drawAlien(a.x, a.y, a.row, a.animFrame); });
+
+  drawMystery();
+  drawExplosions();
+  drawPlayer(player.x, player.y);
+
+  // bullets
+  ctx.fillStyle = '#facc15';
+  pBullets.forEach(b => ctx.fillRect(b.x, b.y, BW, BH));
+  ctx.fillStyle = '#f87171';
+  aBullets.forEach(b => ctx.fillRect(b.x, b.y, 4, 8));
+
+  // ground line
+  ctx.strokeStyle = '#22c55e'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(0, PLAYER_Y + PH + 6); ctx.lineTo(W, PLAYER_Y + PH + 6); ctx.stroke();
+
+  // HUD
+  ctx.fillStyle = '#d1d5db'; ctx.font = '13px monospace'; ctx.textAlign = 'left';
+  ctx.fillText('SCORE ' + score, 12, 18);
+  ctx.textAlign = 'center';
+  ctx.fillText('LEVEL ' + level, W / 2, 18);
+  // lives as mini ships
+  for (let i = 0; i < lives; i++) drawMiniPlayer(W - 28 - i * 24, 4);
+
+  // level overlay
+  if (levelOverlay) {
+    ctx.fillStyle = 'rgba(0,0,0,0.75)'; ctx.fillRect(0, 0, W, H);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#22c55e'; ctx.font = 'bold 48px monospace';
+    ctx.fillText('LEVEL ' + levelOverlay, W / 2, H / 2 - 10);
+    ctx.fillStyle = '#6b7280'; ctx.font = '15px monospace';
+    ctx.fillText('Bonus +' + ((levelOverlay - 1) * 200) + ' pts', W / 2, H / 2 + 24);
+    ctx.textAlign = 'left';
+    return;
+  }
+
+  if (state !== 'play') {
+    ctx.fillStyle = 'rgba(0,0,0,0.65)'; ctx.fillRect(0, 0, W, H);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ef4444'; ctx.font = 'bold 38px monospace';
+    ctx.fillText('GAME OVER', W / 2, H / 2 - 28);
+    ctx.fillStyle = '#9ca3af'; ctx.font = '14px monospace';
+    ctx.fillText('Score: ' + score, W / 2, H / 2 + 10);
+    ctx.fillText('Space to restart', W / 2, H / 2 + 34);
+    ctx.textAlign = 'left';
+    return;
+  }
+
+  if (paused) {
+    ctx.fillStyle = 'rgba(0,0,0,0.65)'; ctx.fillRect(0, 0, W, H);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 32px monospace';
+    ctx.fillText('PAUSED', W / 2, H / 2 - 18);
+    ctx.fillStyle = '#6b7280'; ctx.font = '14px monospace';
+    ctx.fillText(autoPaused ? 'window hidden — P to resume' : 'P or Esc to resume', W / 2, H / 2 + 14);
+    ctx.textAlign = 'left';
+  }
+}
+
+function loop(ts = 0) {
+  const dt = Math.min(ts - lastTime, 50);
+  lastTime = ts;
+  update(dt);
+  draw(ts);
+  frame = requestAnimationFrame(loop);
+}
+
+// --- input ---
+document.addEventListener('keydown', e => {
+  keys[e.key] = true;
+  if ([' ', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'ArrowDown'].includes(e.key)) e.preventDefault();
+  if (e.key === ' ' && state !== 'play' && !levelOverlay) { init(); return; }
+  if ((e.key === 'p' || e.key === 'P' || e.key === 'Escape') && state === 'play' && !levelOverlay) {
+    paused ? doResume() : doPause();
+  }
+});
+document.addEventListener('keyup', e => { keys[e.key] = false; });
+
+init();
+</script>
+</body>
+</html>

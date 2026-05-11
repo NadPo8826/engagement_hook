@@ -1,0 +1,625 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>GameZone</title>
+  <style>
+    :root {
+      --bg:       #0f0f0f;
+      --bar-bg:   #1a1a1a;
+      --panel-bg: #141414;
+      --border:   #2a2a2a;
+      --text:     #aaa;
+      --dim:      #555;
+      --btn-bg:   #252525;
+      --btn-hov:  #333;
+      --done:     #22c55e;
+      --perm:     #f59e0b;
+      --working:  #f59e0b;
+      --accent:   #3b82f6;
+    }
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; overflow: hidden; }
+    body {
+      background: var(--bg); color: var(--text);
+      font-family: system-ui, -apple-system, sans-serif;
+      display: flex; flex-direction: column;
+      animation: page-in 0.6s ease forwards;
+    }
+    @keyframes page-in { from { opacity:0; transform:scale(0.985); } to { opacity:1; transform:scale(1); } }
+
+    /* ── Top bar ── */
+    #bar {
+      display: flex; align-items: center; gap: 10px;
+      padding: 0 12px; height: 42px;
+      background: var(--bar-bg); border-bottom: 1px solid var(--border);
+      flex-shrink: 0; font-size: 13px;
+    }
+    .logo { font-weight: 700; color: #fff; font-size: 14px; letter-spacing: .4px; }
+    .sep  { color: var(--border); }
+    #game-label {
+      color: var(--dim); font-size: 12px;
+      flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+    }
+    #game-label .online-badge {
+      display: inline-block; margin-left: 5px; padding: 1px 5px; border-radius: 3px;
+      background: #1a2a1a; border: 1px solid #2a4a2a; color: #4a8a4a;
+      font-size: 10px; vertical-align: middle;
+    }
+    .bar-btn {
+      padding: 4px 12px; background: var(--btn-bg); border: 1px solid var(--border);
+      color: var(--text); border-radius: 4px; cursor: pointer; font-size: 12px;
+      transition: background .15s; white-space: nowrap;
+    }
+    .bar-btn:hover { background: var(--btn-hov); }
+    #status-dot {
+      width: 9px; height: 9px; border-radius: 50%;
+      background: #3a3a3a; flex-shrink: 0; transition: background .3s;
+    }
+    #status-dot.working    { background: var(--working); animation: blink 1.4s ease-in-out infinite; }
+    #status-dot.done       { background: var(--done); }
+    #status-dot.permission { background: var(--perm); animation: blink 0.8s ease-in-out infinite; }
+    @keyframes blink { 0%,100%{opacity:1} 50%{opacity:.3} }
+
+    /* ── Hint bar ── */
+    #hint-bar {
+      display: none; align-items: center; justify-content: center; gap: 8px;
+      padding: 5px 14px; background: #161616; border-bottom: 1px solid var(--border);
+      font-size: 12px; color: var(--dim); flex-shrink: 0;
+    }
+    #hint-bar button {
+      padding: 2px 10px; background: var(--btn-bg); border: 1px solid var(--border);
+      color: var(--text); border-radius: 3px; cursor: pointer; font-size: 11px;
+    }
+
+    /* ── 3-column main area ── */
+    #main-area { flex: 1; display: flex; min-height: 0; overflow: hidden; }
+
+    /* Left: leaderboard panel */
+    #lb-panel {
+      width: 210px; flex-shrink: 0; overflow-y: auto;
+      background: #191919; border-right: 2px solid #333;
+      padding: 12px; display: flex; flex-direction: column; gap: 8px;
+    }
+    .panel-title {
+      font-size: 11px; font-weight: 700; text-transform: uppercase;
+      letter-spacing: .12em; color: #999;
+      padding-bottom: 8px; border-bottom: 1px solid #333; flex-shrink: 0;
+    }
+    .lb-s-title {
+      font-size: 10px; color: #777; margin: 6px 0 3px;
+      text-transform: uppercase; letter-spacing: .06em;
+    }
+    .lb-table { width: 100%; border-collapse: collapse; }
+    .lb-table th {
+      font-size: 11px; font-weight: 600; color: #777;
+      padding: 3px 4px; border-bottom: 1px solid #333; text-align: left;
+    }
+    .lb-table td { font-size: 13px; color: #ccc; padding: 4px 4px; }
+    .lb-table td:first-child { color: #666; width: 18px; text-align: center; }
+    .lb-table tr:first-child td { color: #fff; font-weight: 700; }
+    .lb-table tr:first-child td:first-child { color: #f59e0b; }
+    .lb-empty { font-size: 12px; color: #666; }
+
+    /* Center: game */
+    #game-wrap { flex: 1; position: relative; overflow: hidden; }
+    #game-frame { width: 100%; height: 100%; border: none; display: block; }
+
+    /* Right: controls panel */
+    #right-panel {
+      width: 190px; flex-shrink: 0; overflow-y: auto;
+      background: var(--panel-bg); border-left: 2px solid #222;
+      padding: 12px; display: flex; flex-direction: column; gap: 6px;
+    }
+
+    /* Shared section title for right panel */
+    .rp-title {
+      font-size: 11px; font-weight: 700; text-transform: uppercase;
+      letter-spacing: .12em; color: #888;
+      padding-bottom: 8px; border-bottom: 1px solid #333; flex-shrink: 0;
+      margin-top: 4px;
+    }
+    .rp-title:first-child { margin-top: 0; }
+
+    .pp-btn {
+      width: 100%; padding: 7px 6px; background: var(--btn-bg);
+      border: 1px solid var(--border); color: var(--text);
+      border-radius: 4px; cursor: pointer; font-size: 12px;
+      text-align: center; transition: background .15s;
+    }
+    .pp-btn:hover { background: var(--btn-hov); }
+    .pp-resume { border-color: #166534; color: #4ade80; }
+    .pp-resume:hover { background: #0d3d1e; }
+    #susp-status { font-size: 11px; color: var(--perm); min-height: 14px; margin-bottom: 2px; }
+    .pp-sep { height: 1px; background: #222; margin: 6px 0; }
+
+    /* Game select in right panel */
+    .rp-select {
+      width: 100%; padding: 6px 8px; background: var(--btn-bg);
+      border: 1px solid var(--border); color: var(--text);
+      border-radius: 4px; font-size: 12px; cursor: pointer;
+    }
+    .rp-toggle { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 12px; color: var(--text); }
+    .rp-toggle input { cursor: pointer; accent-color: var(--done); width: 14px; height: 14px; }
+
+    /* ── Overlays ── */
+    .overlay {
+      display: none; position: fixed; inset: 0; z-index: 9000;
+      background: rgba(0,0,0,.88);
+      flex-direction: column; align-items: center; justify-content: center;
+      gap: 16px; cursor: pointer;
+    }
+    .overlay.on { display: flex; }
+    .ov-title {
+      font-size: 52px; font-weight: 800; letter-spacing: -1.5px;
+      animation: ov-pulse 1.3s ease-in-out infinite;
+    }
+    .ov-sub  { font-size: 14px; color: #555; }
+    @keyframes ov-pulse { 0%,100%{transform:scale(1);opacity:1} 50%{transform:scale(1.04);opacity:.85} }
+    #ov-done .ov-title { color: var(--done); }
+    #ov-perm .ov-title { color: var(--perm); font-size: 40px; }
+    #ov-perm .ov-sub   { color: #664; font-size: 13px; }
+
+    /* ── Kudos overlay ── */
+    #kudos-overlay {
+      position: fixed; inset: 0; z-index: 8500;
+      pointer-events: none; overflow: hidden;
+    }
+    .kudos-confetti {
+      position: absolute; top: -12px; border-radius: 2px;
+      animation: kudos-fall linear forwards;
+    }
+    @keyframes kudos-fall {
+      0%   { transform: translateY(0)    rotate(0deg);   opacity: 1; }
+      80%  { opacity: 1; }
+      100% { transform: translateY(105vh) rotate(600deg); opacity: 0; }
+    }
+    #kudos-badge {
+      position: absolute; left: 50%; top: 42%;
+      transform: translate(-50%, -50%) scale(0);
+      text-align: center; animation: kudos-pop .45s cubic-bezier(.34,1.56,.64,1) forwards;
+    }
+    @keyframes kudos-pop {
+      to { transform: translate(-50%, -50%) scale(1); }
+    }
+    .kudos-rank {
+      font-size: 72px; font-weight: 900; line-height: 1;
+      color: #fff; text-shadow: 0 0 30px rgba(245,158,11,.9), 0 4px 12px rgba(0,0,0,.8);
+      letter-spacing: -2px;
+    }
+    .kudos-msg {
+      font-size: 18px; font-weight: 700; letter-spacing: .08em;
+      color: #f59e0b; text-shadow: 0 2px 8px rgba(0,0,0,.8);
+      margin-top: 4px; text-transform: uppercase;
+    }
+    #kudos-badge.kudos-fade {
+      animation: kudos-fade-out .6s ease forwards;
+    }
+    @keyframes kudos-fade-out {
+      to { opacity: 0; transform: translate(-50%, -60%) scale(.9); }
+    }
+
+    /* ── Consolation overlay ── */
+    #consolation-overlay {
+      position: fixed; inset: 0; z-index: 8400;
+      pointer-events: none; display: flex;
+      align-items: center; justify-content: center;
+    }
+    #consolation-badge {
+      text-align: center; opacity: 0;
+      animation: consolation-drift 2.8s ease forwards;
+    }
+    @keyframes consolation-drift {
+      0%   { opacity: 0; transform: translateY(12px); }
+      18%  { opacity: 1; transform: translateY(0);    }
+      72%  { opacity: 1; transform: translateY(0);    }
+      100% { opacity: 0; transform: translateY(-14px); }
+    }
+    .consolation-emoji { font-size: 36px; line-height: 1; }
+    .consolation-msg {
+      font-size: 20px; font-weight: 700; letter-spacing: .04em;
+      color: #94a3b8; text-shadow: 0 2px 8px rgba(0,0,0,.7);
+      margin-top: 6px; text-transform: uppercase;
+    }
+  </style>
+</head>
+<body>
+
+<div id="bar">
+  <span class="logo">GameZone</span>
+  <span class="sep">|</span>
+  <span id="game-label">loading…</span>
+  <button class="bar-btn" id="next-btn">Next game</button>
+  <div id="status-dot"></div>
+</div>
+
+<div id="hint-bar">
+  Game may be blocked —
+  <button onclick="nextGame()">Try another</button>
+</div>
+
+<div id="main-area">
+
+  <!-- Left: leaderboard -->
+  <div id="lb-panel">
+    <div class="panel-title">Leaderboard</div>
+    <div id="lb-content"><div class="lb-empty">—</div></div>
+  </div>
+
+  <!-- Center: game iframe -->
+  <div id="game-wrap">
+    <iframe id="game-frame" allowfullscreen></iframe>
+  </div>
+
+  <!-- Right: pause + game controls -->
+  <div id="right-panel">
+    <div class="rp-title">Pause Hooks</div>
+    <div id="susp-status"></div>
+    <button class="pp-btn pp-resume" id="pp-resume" onclick="resumeHooks()" style="display:none">Resume now</button>
+    <button class="pp-btn" onclick="suspend(15)">15 min</button>
+    <button class="pp-btn" onclick="suspend(30)">30 min</button>
+    <button class="pp-btn" onclick="suspend(60)">1 hour</button>
+    <button class="pp-btn" onclick="suspend(120)">2 hours</button>
+    <button class="pp-btn" onclick="suspendUntilTomorrow()">Until tomorrow</button>
+    <button class="pp-btn" onclick="suspendIndefinitely()">Indefinitely</button>
+
+    <div class="pp-sep"></div>
+    <div class="rp-title">Open Game</div>
+    <select class="rp-select" id="fixed-game-sel">
+      <option value="">— pick a game —</option>
+    </select>
+
+    <div class="pp-sep"></div>
+    <div class="rp-title">Options</div>
+    <label class="rp-toggle">
+      <input type="checkbox" id="online-toggle">
+      <span>Online games</span>
+    </label>
+  </div>
+
+</div>
+
+<!-- Done overlay -->
+<div id="ov-done" class="overlay" title="Click to dismiss">
+  <div class="ov-title">Claude is ready!</div>
+  <div class="ov-sub">Click to dismiss &nbsp;&#183;&nbsp; closes in <span id="cd">8</span>s</div>
+</div>
+
+<!-- Permission overlay -->
+<div id="ov-perm" class="overlay" title="Click to dismiss">
+  <div class="ov-title">Permission needed</div>
+  <div class="ov-sub">Claude is waiting for your approval</div>
+</div>
+
+<!-- Kudos overlay -->
+<div id="kudos-overlay"></div>
+
+<!-- Consolation overlay -->
+<div id="consolation-overlay" style="display:none"><div id="consolation-badge"></div></div>
+
+<script>
+  // ── Game lists ──────────────────────────────────────────────
+  const LOCAL_GAMES = [
+    { name: "Snake",          url: "/games/snake.html"        },
+    { name: "2048",           url: "/games/2048.html"         },
+    { name: "Space Invaders", url: "/games/invaders.html"     },
+    { name: "Breakout",       url: "/games/breakout.html"     },
+    { name: "Flappy Bird",    url: "/games/flappy.html"       },
+    { name: "Pong",           url: "/games/pong.html"         },
+    { name: "Minesweeper",    url: "/games/minesweeper.html"  },
+    { name: "Chess",          url: "/games/chess.html"        },
+    { name: "Damka",          url: "/games/damka.html"        },
+    { name: "Sesh Bash",      url: "/games/sesh_bash.html"    },
+  ];
+  const ONLINE_GAMES = [
+    { name: "React Tetris",  url: "https://chvin.github.io/react-tetris/"  },
+    { name: "Hextris",       url: "https://hextris.github.io/hextris/"     },
+    { name: "Pac-Man",       url: "https://pacman.platzh1rsch.ch/"          },
+    { name: "Pac-Man (alt)", url: "https://freepacman.org/"                 },
+  ];
+
+  const GAME_LB = {
+    "Snake":          [{ key: "snake",              col: "Score" }],
+    "2048":           [{ key: "2048",               col: "Score" }],
+    "Flappy Bird":    [{ key: "flappy",             col: "Score" }],
+    "Space Invaders": [{ key: "invaders",           col: "Score" }],
+    "Breakout":       [{ key: "breakout",           col: "Score" }],
+    "Minesweeper": [
+      { key: "minesweeper_easy",   col: "Easy (s)"   },
+      { key: "minesweeper_medium", col: "Med (s)"    },
+      { key: "minesweeper_hard",   col: "Hard (s)"   },
+    ],
+  };
+
+  // ── State ───────────────────────────────────────────────────
+  let settings    = { fixed_game: "", suspended_until: null, online_games: true };
+  let gameIdx     = 0;
+  let prevState   = "idle";
+  let loadTimer   = null, dimTimer = null, permTimer = null;
+  let currentGame = "";
+
+  const INDEFINITE = "9999-12-31T23:59:59";
+
+  const frame   = document.getElementById("game-frame");
+  const label   = document.getElementById("game-label");
+  const dot     = document.getElementById("status-dot");
+  const hintBar = document.getElementById("hint-bar");
+  const ovDone  = document.getElementById("ov-done");
+  const ovPerm  = document.getElementById("ov-perm");
+  const cd      = document.getElementById("cd");
+
+  function availableGames() {
+    return settings.online_games ? [...LOCAL_GAMES, ...ONLINE_GAMES] : LOCAL_GAMES.slice();
+  }
+
+  // ── Game loading ────────────────────────────────────────────
+  function loadGame(idx) {
+    const games = availableGames();
+    if (!games.length) return;
+    gameIdx = ((idx % games.length) + games.length) % games.length;
+    const g = games[gameIdx];
+    const isOnline = g.url.startsWith("http");
+    label.innerHTML = g.name + (isOnline ? ' <span class="online-badge">online</span>' : "");
+    hintBar.style.display = "none";
+    if (loadTimer) { clearTimeout(loadTimer); loadTimer = null; }
+    frame.src = g.url;
+    loadTimer = setTimeout(() => { hintBar.style.display = "flex"; }, 8000);
+    frame.onload = () => { if (loadTimer) { clearTimeout(loadTimer); loadTimer = null; } };
+    currentGame = g.name;
+    refreshLbPanel(g.name);
+  }
+
+  function nextGame() { loadGame(gameIdx + 1); }
+  document.getElementById("next-btn").onclick = nextGame;
+
+  function initialGame() {
+    const games = availableGames();
+    return games.length ? Math.floor(Math.random() * games.length) : 0;
+  }
+
+  // ── Leaderboard panel ───────────────────────────────────────
+  async function refreshLbPanel(gameName) {
+    const defs = GAME_LB[gameName];
+    const content = document.getElementById("lb-content");
+    if (!defs) { content.innerHTML = '<div class="lb-empty">—</div>'; return; }
+    const results = await Promise.allSettled(
+      defs.map(def => fetch("/api/scores?game=" + def.key).then(r => r.json()))
+    );
+    let html = "";
+    results.forEach((res, idx) => {
+      const def     = defs[idx];
+      const entries = (res.status === "fulfilled" ? (res.value?.entries || []) : []).slice(0, 5);
+      if (defs.length > 1) html += '<div class="lb-s-title">' + def.col + '</div>';
+      if (!entries.length) {
+        html += '<div class="lb-empty">No scores yet</div>';
+      } else {
+        html += '<table class="lb-table"><tr><th>#</th><th>' + def.col + '</th><th>Date</th></tr>';
+        entries.forEach((e, i) => {
+          html += "<tr><td>" + (i+1) + "</td><td>" + e.score + "</td><td>" + e.date.slice(5, 10) + "</td></tr>";
+        });
+        html += "</table>";
+      }
+    });
+    content.innerHTML = html || '<div class="lb-empty">No scores yet</div>';
+  }
+
+  setInterval(() => { if (currentGame) refreshLbPanel(currentGame); }, 30_000);
+
+  window.addEventListener("message", e => {
+    if (!e.data || e.data.type !== "gamezone:score-submitted") return;
+    refreshLbPanel(currentGame);
+    if (e.data.rank)        showKudos(e.data.rank);
+    else if (e.data.score > 0) showConsolation();
+  });
+
+  // ── Consolation animation ───────────────────────────────────
+  const CONSOLATION_MSGS = ['Good try!', 'Almost there!', 'Keep going!', 'So close!', 'Next time!'];
+  let consolationTimer = null;
+
+  function showConsolation() {
+    const overlay = document.getElementById('consolation-overlay');
+    const badge   = document.getElementById('consolation-badge');
+    const msg = CONSOLATION_MSGS[Math.floor(Math.random() * CONSOLATION_MSGS.length)];
+    badge.innerHTML = `<div class="consolation-emoji">&#x1F3AE;</div><div class="consolation-msg">${msg}</div>`;
+    badge.style.animation = 'none';
+    void badge.offsetWidth;
+    badge.style.animation = '';
+    overlay.style.display = 'flex';
+    clearTimeout(consolationTimer);
+    consolationTimer = setTimeout(() => { overlay.style.display = 'none'; }, 2900);
+  }
+
+  // ── Kudos animation ─────────────────────────────────────────
+  const CONFETTI_COLORS = ['#f59e0b','#22c55e','#3b82f6','#ec4899','#a855f7','#ef4444','#06b6d4','#84cc16'];
+  const RANK_MSGS = ['','NEW RECORD!','2nd Place!','3rd Place!','Top 5!','Top 5!'];
+  let kudosTimer = null;
+
+  function showKudos(rank) {
+    if (rank < 1 || rank > 5) return;
+    const overlay = document.getElementById('kudos-overlay');
+    overlay.innerHTML = '';
+
+    const badge = document.createElement('div');
+    badge.id = 'kudos-badge';
+    badge.innerHTML = `<div class="kudos-rank">#${rank}</div><div class="kudos-msg">${RANK_MSGS[rank]}</div>`;
+    overlay.appendChild(badge);
+
+    const count = rank === 1 ? 90 : rank <= 3 ? 60 : 40;
+    for (let i = 0; i < count; i++) {
+      const p = document.createElement('div');
+      p.className = 'kudos-confetti';
+      const size = 6 + Math.random() * 9;
+      p.style.cssText = `left:${Math.random()*100}%;width:${size}px;height:${size}px;`
+        + `background:${CONFETTI_COLORS[i % CONFETTI_COLORS.length]};`
+        + `animation-delay:${Math.random()*1.2}s;`
+        + `animation-duration:${1.6 + Math.random()*1.4}s;`
+        + `border-radius:${Math.random() > .5 ? '50%' : '2px'};`;
+      overlay.appendChild(p);
+    }
+
+    clearTimeout(kudosTimer);
+    kudosTimer = setTimeout(() => {
+      badge.classList.add('kudos-fade');
+      setTimeout(() => { overlay.innerHTML = ''; }, 700);
+    }, 2600);
+  }
+
+  // ── Overlays ────────────────────────────────────────────────
+  function showDone() {
+    document.title = "READY! | GameZone";
+    dismissPerm();
+    ovDone.classList.add("on");
+    frame.contentWindow?.postMessage("gamezone:pause", "*");
+    refreshLbPanel(currentGame);
+    let count = 8; cd.textContent = count;
+    dimTimer = setInterval(() => { count--; cd.textContent = count; if (count <= 0) dismissDone(); }, 1000);
+  }
+
+  function showPerm() {
+    document.title = "PERMISSION | GameZone";
+    dismissDone();
+    ovPerm.classList.add("on");
+    frame.contentWindow?.postMessage("gamezone:pause", "*");
+  }
+
+  function dismissDone() {
+    if (dimTimer) { clearInterval(dimTimer); dimTimer = null; }
+    ovDone.classList.remove("on");
+    document.title = "GameZone";
+    frame.contentWindow?.postMessage("gamezone:resume", "*");
+  }
+
+  function dismissPerm() {
+    ovPerm.classList.remove("on");
+    if (document.title === "PERMISSION | GameZone") document.title = "GameZone";
+  }
+
+  ovDone.addEventListener("click", dismissDone);
+  ovPerm.addEventListener("click", dismissPerm);
+
+  // ── State polling ───────────────────────────────────────────
+  function applyState(state) {
+    dot.className = "";
+    if (state === "working")         dot.classList.add("working");
+    else if (state === "done")       dot.classList.add("done");
+    else if (state === "permission") dot.classList.add("permission");
+
+    if (prevState !== "done" && state === "done") showDone();
+
+    if (prevState !== "permission" && state === "permission") {
+      if (permTimer) clearTimeout(permTimer);
+      permTimer = setTimeout(showPerm, 3000);
+    }
+    if (prevState === "permission" && state !== "permission") {
+      if (permTimer) { clearTimeout(permTimer); permTimer = null; }
+      dismissPerm();
+    }
+    prevState = state;
+  }
+
+  async function poll() {
+    try {
+      const { state } = await fetch("/api/state").then(r => r.json());
+      applyState(state);
+    } catch (_) {}
+  }
+  setInterval(poll, 1000);
+  poll();
+
+  // ── Heartbeat ───────────────────────────────────────────────
+  function ping() { fetch("/api/ping", { method: "POST" }).catch(() => {}); }
+  setInterval(ping, 3000);
+  ping();
+
+  // ── Settings ────────────────────────────────────────────────
+  async function loadSettings() {
+    try { settings = await fetch("/api/settings").then(r => r.json()); }
+    catch (_) {}
+    applySettingsToUI();
+  }
+
+  async function saveSetting(patch) {
+    Object.assign(settings, patch);
+    applySettingsToUI();
+    await fetch("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    }).catch(() => {});
+  }
+
+  function applySettingsToUI() {
+    document.getElementById("online-toggle").checked = !!settings.online_games;
+
+    const sel   = document.getElementById("fixed-game-sel");
+    const games = availableGames();
+    sel.innerHTML = '<option value="">— pick a game —</option>';
+    games.forEach(g => {
+      const opt = document.createElement("option");
+      opt.value = g.name; opt.textContent = g.name;
+      sel.appendChild(opt);
+    });
+    sel.value = "";
+
+    _updateSuspendStatus();
+  }
+
+  function _updateSuspendStatus() {
+    const ppResume   = document.getElementById("pp-resume");
+    const suspStatus = document.getElementById("susp-status");
+    const raw = settings.suspended_until;
+    if (raw) {
+      try {
+        if (raw === INDEFINITE || new Date(raw) > new Date()) {
+          suspStatus.textContent = raw === INDEFINITE ? "Paused indefinitely" : "Paused until " +
+            new Date(raw).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+          ppResume.style.display = "";
+          return;
+        }
+      } catch (_) {}
+    }
+    suspStatus.textContent = "";
+    ppResume.style.display = "none";
+  }
+
+  document.getElementById("fixed-game-sel").onchange = e => {
+    const name = e.target.value;
+    if (!name) return;
+    const idx = availableGames().findIndex(g => g.name === name);
+    if (idx >= 0) loadGame(idx);
+    e.target.value = "";
+  };
+  document.getElementById("online-toggle").onchange = e => saveSetting({ online_games: e.target.checked });
+
+  // ── Suspend helpers ─────────────────────────────────────────
+  function _isoLocal(d) {
+    const p = n => String(n).padStart(2, "0");
+    return d.getFullYear() + "-" + p(d.getMonth()+1) + "-" + p(d.getDate()) +
+           "T" + p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
+  }
+
+  function suspend(minutes) {
+    saveSetting({ suspended_until: _isoLocal(new Date(Date.now() + minutes * 60_000)) });
+  }
+
+  function suspendUntilTomorrow() {
+    const now = new Date();
+    const tom = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0);
+    saveSetting({ suspended_until: _isoLocal(tom) });
+  }
+
+  function suspendIndefinitely() {
+    saveSetting({ suspended_until: INDEFINITE });
+  }
+
+  function resumeHooks() {
+    saveSetting({ suspended_until: null });
+  }
+
+  setInterval(_updateSuspendStatus, 30_000);
+
+  // ── Boot ─────────────────────────────────────────────────────
+  loadSettings().then(() => loadGame(initialGame()));
+</script>
+</body>
+</html>

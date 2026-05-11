@@ -1,0 +1,835 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Damka</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #111;
+    color: #eee;
+    font-family: 'Segoe UI', Arial, sans-serif;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+  }
+  h1 {
+    font-size: 2.2rem;
+    letter-spacing: 0.12em;
+    color: #e0c87a;
+    text-shadow: 0 0 18px #b8a04a88;
+  }
+  .controls {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  label { font-size: 0.95rem; color: #aaa; }
+  select, button {
+    background: #222;
+    color: #eee;
+    border: 1px solid #444;
+    border-radius: 6px;
+    padding: 6px 14px;
+    font-size: 0.95rem;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s;
+  }
+  select:hover, button:hover { background: #333; border-color: #888; }
+  button { color: #e0c87a; font-weight: bold; letter-spacing: 0.05em; }
+  #gameCanvas {
+    border: 3px solid #444;
+    border-radius: 4px;
+    display: block;
+    cursor: pointer;
+  }
+  #status {
+    font-size: 1.1rem;
+    min-height: 1.5em;
+    color: #ccc;
+    letter-spacing: 0.04em;
+  }
+  #status.winning  { color: #4fc; font-weight: bold; }
+  #status.losing   { color: #f64; font-weight: bold; }
+  #status.thinking { color: #fa0; }
+</style>
+</head>
+<body>
+<h1>Damka</h1>
+<div class="controls">
+  <label for="difficulty">Difficulty:</label>
+  <select id="difficulty">
+    <option value="easy">Easy</option>
+    <option value="medium" selected>Medium</option>
+    <option value="hard">Hard</option>
+  </select>
+  <button id="newGameBtn">New Game</button>
+</div>
+<canvas id="gameCanvas" width="480" height="480"></canvas>
+<div id="status">Your turn</div>
+
+<script>
+// ============================================================
+// GameZone integration
+// ============================================================
+var paused = false;
+var autoPaused = false;
+
+function doPause(auto) {
+  if (auto === undefined) auto = false;
+  if (paused) return;
+  paused = true;
+  autoPaused = auto;
+}
+
+function doResume(onlyIfAuto) {
+  if (onlyIfAuto === undefined) onlyIfAuto = false;
+  if (!paused) return;
+  if (onlyIfAuto && !autoPaused) return;
+  paused = false;
+  autoPaused = false;
+  // If it was the AI's turn, reschedule it
+  if (!gameOver && currentTurn === AI) {
+    scheduleAIMove();
+  }
+}
+
+document.addEventListener('visibilitychange', function() {
+  if (document.hidden) doPause(true);
+  else doResume(true);
+});
+
+window.addEventListener('message', function(e) {
+  if (e.data === 'gamezone:pause') doPause(true);
+  if (e.data === 'gamezone:resume') doResume(true);
+});
+
+// ============================================================
+// Constants
+// ============================================================
+var CANVAS_SIZE = 480;
+var COLS = 8;
+var ROWS = 8;
+var SQ = CANVAS_SIZE / COLS; // 60px
+
+var PLAYER = 1; // human, bottom, cyan
+var AI     = 2; // computer, top, red/orange
+
+var MAN  = 1;
+var KING = 2;
+
+var C = {
+  light: '#c9a96e',
+  dark:  '#4a3728',
+  playerMan:    '#2dd4bf',
+  playerKing:   '#00fff7',
+  playerBorder: '#0891b2',
+  aiMan:    '#f97316',
+  aiKing:   '#ff4444',
+  aiBorder: '#9a3412',
+  moveHint: '#86efac',
+  capHint:  '#fde68a',
+};
+
+// ============================================================
+// State
+// ============================================================
+var board = [];
+var selected = null;       // {row, col}
+var legalMoves = [];       // full set of legal moves for current player
+var selectedMoves = [];    // subset for selected piece
+var currentTurn = PLAYER;
+var gameOver = false;
+var midChain = null;       // {row,col} if player is in mid-jump chain
+var aiTimer = null;
+var aiAnim = null;         // {from:{row,col}, to:{row,col}} while animating AI move
+
+var canvas = document.getElementById('gameCanvas');
+var ctx = canvas.getContext('2d');
+var statusEl = document.getElementById('status');
+var diffSel  = document.getElementById('difficulty');
+var newBtn   = document.getElementById('newGameBtn');
+
+// ============================================================
+// Board initialisation
+// ============================================================
+function initBoard() {
+  board = [];
+  for (var r = 0; r < ROWS; r++) {
+    board.push([]);
+    for (var c = 0; c < COLS; c++) {
+      board[r].push(null);
+    }
+  }
+  // AI pieces on rows 0-2 (dark squares)
+  for (var r = 0; r < 3; r++) {
+    for (var c = 0; c < COLS; c++) {
+      if (isDark(r, c)) board[r][c] = { owner: AI, type: MAN };
+    }
+  }
+  // Player pieces on rows 5-7 (dark squares)
+  for (var r = 5; r < ROWS; r++) {
+    for (var c = 0; c < COLS; c++) {
+      if (isDark(r, c)) board[r][c] = { owner: PLAYER, type: MAN };
+    }
+  }
+}
+
+function isDark(r, c) {
+  return (r + c) % 2 === 1;
+}
+
+function inBounds(r, c) {
+  return r >= 0 && r < ROWS && c >= 0 && c < COLS;
+}
+
+function cloneBoard(b) {
+  var nb = [];
+  for (var r = 0; r < ROWS; r++) {
+    nb.push([]);
+    for (var c = 0; c < COLS; c++) {
+      nb[r].push(b[r][c] ? { owner: b[r][c].owner, type: b[r][c].type } : null);
+    }
+  }
+  return nb;
+}
+
+// ============================================================
+// Move generation
+// ============================================================
+// All 4 diagonal directions
+var ALL_DIRS = [[-1,-1],[-1,1],[1,-1],[1,1]];
+
+// Get single-step capture options from (r,c) on board b.
+// usedSquares: Set of "r,c" strings for pieces already captured in this chain.
+// visitedSquares: Set of "r,c" strings for squares the king has occupied in this
+//   chain (start + all intermediate landings) -- kings cannot land there again.
+// Returns array of {capturedAt:{row,col}, landAt:{row,col}}
+function getSingleCaptures(b, r, c, usedSquares, visitedSquares) {
+  var piece = b[r][c];
+  if (!piece) return [];
+  var opp = piece.owner === PLAYER ? AI : PLAYER;
+  var results = [];
+
+  for (var di = 0; di < ALL_DIRS.length; di++) {
+    var dr = ALL_DIRS[di][0];
+    var dc = ALL_DIRS[di][1];
+
+    if (piece.type === MAN) {
+      // Men capture in any direction (International rules)
+      var mr = r + dr, mc = c + dc;   // potential captured piece
+      var lr = r + 2*dr, lc = c + 2*dc; // landing square
+      if (!inBounds(mr, mc) || !inBounds(lr, lc)) continue;
+      var mid = b[mr][mc];
+      if (!mid || mid.owner !== opp) continue;
+      if (usedSquares && usedSquares[mr + ',' + mc]) continue; // already captured
+      if (b[lr][lc] !== null) continue;
+      results.push({ capturedAt: {row: mr, col: mc}, landAt: {row: lr, col: lc} });
+    } else {
+      // King: scan along diagonal for first piece.
+      // Stop at any occupied square OR any previously visited square (kings cannot
+      // pass through squares they have already occupied this turn).
+      var nr = r + dr, nc = c + dc;
+      while (inBounds(nr, nc) && !b[nr][nc] &&
+             !(visitedSquares && visitedSquares[nr + ',' + nc])) {
+        nr += dr; nc += dc;
+      }
+      if (!inBounds(nr, nc)) continue;
+      // If we stopped because of a visited square (not an actual piece), skip.
+      if (!b[nr][nc]) continue;
+      var capPiece = b[nr][nc];
+      if (!capPiece || capPiece.owner !== opp) continue;
+      var capKey = nr + ',' + nc;
+      if (usedSquares && usedSquares[capKey]) continue;
+      // Landing squares: all empty squares beyond captured piece.
+      // A king may not land on any square it has already occupied this turn,
+      // nor on the square of a piece already captured in this chain.
+      var lr2 = nr + dr, lc2 = nc + dc;
+      while (inBounds(lr2, lc2) && !b[lr2][lc2]) {
+        var lk2 = lr2 + ',' + lc2;
+        if (!visitedSquares || !visitedSquares[lk2]) {
+          results.push({ capturedAt: {row: nr, col: nc}, landAt: {row: lr2, col: lc2} });
+        }
+        // Also stop scanning if we hit a visited square – king cannot pass through it.
+        if (visitedSquares && visitedSquares[lk2]) break;
+        lr2 += dr; lc2 += dc;
+      }
+    }
+  }
+  return results;
+}
+
+// Build all complete capture sequences starting from (r,c).
+// Returns array of {from:{row,col}, steps:[{row,col},...], captures:[{row,col},...]}
+function buildCaptureMoves(b, r, c) {
+  var results = [];
+  var piece = b[r][c];
+  var initVisited = null;
+  if (piece && piece.type === KING) { initVisited = {}; initVisited[r + ',' + c] = true; }
+  _expandCaptures(b, r, c, [], [], {}, initVisited, results);
+  return results;
+}
+
+// visitedSquares: squares the king has already occupied this turn (start + prior
+//   landings). Passed as null for men (no restriction). Built cumulatively so the
+//   original start position is never lost across recursive levels.
+function _expandCaptures(b, r, c, stepsSoFar, capturesSoFar, usedCaps, visitedSquares, results) {
+  var singles = getSingleCaptures(b, r, c, usedCaps, visitedSquares);
+  if (singles.length === 0) {
+    // Leaf of the chain — record if we captured anything
+    if (capturesSoFar.length > 0) {
+      results.push({
+        from: { row: stepsSoFar.length > 0 ? null : r, col: null }, // filled below
+        steps: stepsSoFar.slice(),
+        captures: capturesSoFar.slice()
+      });
+    }
+    return;
+  }
+
+  for (var i = 0; i < singles.length; i++) {
+    var s = singles[i];
+    var capKey = s.capturedAt.row + ',' + s.capturedAt.col;
+
+    // Simulate this jump on a copy of the board
+    var nb = cloneBoard(b);
+    var piece = { owner: nb[r][c].owner, type: nb[r][c].type };
+    nb[r][c] = null;
+    nb[s.capturedAt.row][s.capturedAt.col] = null;
+    nb[s.landAt.row][s.landAt.col] = piece;
+
+    // Check promotion mid-chain (International: promotes and stops chain)
+    var promoted = false;
+    if (piece.type === MAN) {
+      if ((piece.owner === PLAYER && s.landAt.row === 0) ||
+          (piece.owner === AI     && s.landAt.row === ROWS - 1)) {
+        nb[s.landAt.row][s.landAt.col] = { owner: piece.owner, type: KING };
+        promoted = true;
+      }
+    }
+
+    var newUsed = {};
+    for (var k in usedCaps) newUsed[k] = true;
+    newUsed[capKey] = true;
+
+    var newSteps = stepsSoFar.concat([s.landAt]);
+    var newCaps  = capturesSoFar.concat([s.capturedAt]);
+
+    // Extend visitedSquares with the new landing position AND the captured piece's
+    // square for kings. Kings cannot land on – or scan through – previously visited
+    // squares, and cannot land on the square of a piece already captured this turn.
+    var newVisited = visitedSquares;
+    if (piece.type === KING && visitedSquares) {
+      newVisited = {};
+      for (var vk in visitedSquares) newVisited[vk] = true;
+      newVisited[s.landAt.row + ',' + s.landAt.col] = true;
+      newVisited[s.capturedAt.row + ',' + s.capturedAt.col] = true;
+    }
+
+    if (promoted) {
+      // Stop chain after promotion
+      results.push({ steps: newSteps, captures: newCaps });
+    } else {
+      _expandCaptures(nb, s.landAt.row, s.landAt.col, newSteps, newCaps, newUsed, newVisited, results);
+    }
+  }
+}
+
+// Fix the `from` field that _expandCaptures leaves null
+function buildCaptureMovesFrom(b, r, c) {
+  var results = [];
+  var piece = b[r][c];
+  var initVisited = null;
+  if (piece && piece.type === KING) { initVisited = {}; initVisited[r + ',' + c] = true; }
+  _expandCaptures(b, r, c, [], [], {}, initVisited, results);
+  for (var i = 0; i < results.length; i++) {
+    results[i].from = { row: r, col: c };
+  }
+  return results;
+}
+
+function getQuietMoves(b, r, c) {
+  var piece = b[r][c];
+  if (!piece) return [];
+  var results = [];
+
+  for (var di = 0; di < ALL_DIRS.length; di++) {
+    var dr = ALL_DIRS[di][0];
+    var dc = ALL_DIRS[di][1];
+
+    // Men only move forward
+    if (piece.type === MAN) {
+      if (piece.owner === PLAYER && dr !== -1) continue; // player moves up (row decreases)
+      if (piece.owner === AI     && dr !== 1)  continue; // AI moves down
+    }
+
+    if (piece.type === KING) {
+      // Flying king: scan until blocked
+      var nr = r + dr, nc = c + dc;
+      while (inBounds(nr, nc) && !b[nr][nc]) {
+        results.push({ from: {row:r,col:c}, steps:[{row:nr,col:nc}], captures:[] });
+        nr += dr; nc += dc;
+      }
+    } else {
+      var nr = r + dr, nc = c + dc;
+      if (inBounds(nr, nc) && !b[nr][nc]) {
+        results.push({ from: {row:r,col:c}, steps:[{row:nr,col:nc}], captures:[] });
+      }
+    }
+  }
+  return results;
+}
+
+// All legal moves for owner. Mandatory capture enforced.
+function getLegalMovesForOwner(b, owner) {
+  var captures = [];
+  var quiets = [];
+
+  for (var r = 0; r < ROWS; r++) {
+    for (var c = 0; c < COLS; c++) {
+      var p = b[r][c];
+      if (!p || p.owner !== owner) continue;
+      var caps = buildCaptureMovesFrom(b, r, c);
+      if (caps.length > 0) {
+        for (var i = 0; i < caps.length; i++) captures.push(caps[i]);
+      } else {
+        var qmoves = getQuietMoves(b, r, c);
+        for (var i = 0; i < qmoves.length; i++) quiets.push(qmoves[i]);
+      }
+    }
+  }
+  return captures.length > 0 ? captures : quiets;
+}
+
+// ============================================================
+// Apply move (mutates board)
+// ============================================================
+function applyMove(b, move) {
+  var r = move.from.row, c = move.from.col;
+  var piece = { owner: b[r][c].owner, type: b[r][c].type };
+  b[r][c] = null;
+
+  for (var i = 0; i < move.captures.length; i++) {
+    b[move.captures[i].row][move.captures[i].col] = null;
+  }
+
+  var dest = move.steps[move.steps.length - 1];
+  b[dest.row][dest.col] = piece;
+
+  // Promotion
+  if (piece.type === MAN) {
+    if ((piece.owner === PLAYER && dest.row === 0) ||
+        (piece.owner === AI     && dest.row === ROWS - 1)) {
+      b[dest.row][dest.col] = { owner: piece.owner, type: KING };
+    }
+  }
+}
+
+// ============================================================
+// Evaluation
+// ============================================================
+function evaluate(b) {
+  var score = 0;
+  for (var r = 0; r < ROWS; r++) {
+    for (var c = 0; c < COLS; c++) {
+      var p = b[r][c];
+      if (!p) continue;
+      var val = p.type === KING ? 150 : 100;
+      var centerBonus = (3 - Math.abs(c - 3.5)) * 2 + (3 - Math.abs(r - 3.5)) * 2;
+      var advBonus = 0;
+      if (p.type === MAN) {
+        advBonus = p.owner === AI ? r * 3 : (7 - r) * 3;
+      }
+      var contrib = val + centerBonus + advBonus;
+      score += p.owner === AI ? contrib : -contrib;
+    }
+  }
+  return score;
+}
+
+// ============================================================
+// Minimax with alpha-beta pruning
+// ============================================================
+function minimax(b, depth, alpha, beta, maximizing) {
+  var owner = maximizing ? AI : PLAYER;
+  var moves = getLegalMovesForOwner(b, owner);
+
+  if (moves.length === 0) {
+    return maximizing ? -100000 : 100000;
+  }
+  if (depth === 0) {
+    return evaluate(b);
+  }
+
+  if (maximizing) {
+    var best = -Infinity;
+    for (var i = 0; i < moves.length; i++) {
+      var nb = cloneBoard(b);
+      applyMove(nb, moves[i]);
+      var val = minimax(nb, depth - 1, alpha, beta, false);
+      if (val > best) best = val;
+      if (val > alpha) alpha = val;
+      if (beta <= alpha) break;
+    }
+    return best;
+  } else {
+    var best = Infinity;
+    for (var i = 0; i < moves.length; i++) {
+      var nb = cloneBoard(b);
+      applyMove(nb, moves[i]);
+      var val = minimax(nb, depth - 1, alpha, beta, true);
+      if (val < best) best = val;
+      if (val < beta) beta = val;
+      if (beta <= alpha) break;
+    }
+    return best;
+  }
+}
+
+function getBestMove(b, difficulty) {
+  var moves = getLegalMovesForOwner(b, AI);
+  if (moves.length === 0) return null;
+
+  if (difficulty === 'easy') {
+    return moves[Math.floor(Math.random() * moves.length)];
+  }
+
+  var depth = difficulty === 'hard' ? 7 : 4;
+  var best = null;
+  var bestVal = -Infinity;
+
+  for (var i = 0; i < moves.length; i++) {
+    var nb = cloneBoard(b);
+    applyMove(nb, moves[i]);
+    var val = minimax(nb, depth - 1, -Infinity, Infinity, false);
+    if (val > bestVal) {
+      bestVal = val;
+      best = moves[i];
+    }
+  }
+  return best;
+}
+
+// ============================================================
+// Drawing
+// ============================================================
+function lighten(hex, amount) {
+  var num = parseInt(hex.replace('#', ''), 16);
+  var r = Math.min(255, (num >> 16) + Math.round(255 * amount));
+  var g = Math.min(255, ((num >> 8) & 0xff) + Math.round(255 * amount));
+  var b2 = Math.min(255, (num & 0xff) + Math.round(255 * amount));
+  return 'rgb(' + r + ',' + g + ',' + b2 + ')';
+}
+
+function drawBoard() {
+  for (var r = 0; r < ROWS; r++) {
+    for (var c = 0; c < COLS; c++) {
+      ctx.fillStyle = isDark(r, c) ? C.dark : C.light;
+      ctx.fillRect(c * SQ, r * SQ, SQ, SQ);
+    }
+  }
+}
+
+function drawHighlights() {
+  if (!selected) return;
+
+  // Highlight selected square
+  ctx.fillStyle = 'rgba(250,204,21,0.35)';
+  ctx.fillRect(selected.col * SQ, selected.row * SQ, SQ, SQ);
+
+  // Collect unique destinations
+  var dests = {};
+  for (var i = 0; i < selectedMoves.length; i++) {
+    var mv = selectedMoves[i];
+    var dest = mv.steps[mv.steps.length - 1];
+    dests[dest.row + ',' + dest.col] = dest;
+  }
+
+  var isCapture = selectedMoves.length > 0 && selectedMoves[0].captures.length > 0;
+  var dotColor = isCapture ? C.capHint : C.moveHint;
+
+  for (var key in dests) {
+    var d = dests[key];
+    var cx2 = d.col * SQ + SQ / 2;
+    var cy2 = d.row * SQ + SQ / 2;
+    ctx.beginPath();
+    ctx.arc(cx2, cy2, SQ * 0.18, 0, Math.PI * 2);
+    ctx.fillStyle = dotColor;
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,0.4)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
+}
+
+function drawPiece(r, c, p) {
+  var cx = c * SQ + SQ / 2;
+  var cy = r * SQ + SQ / 2;
+  var radius = SQ * 0.38;
+
+  var isPlayerPiece = p.owner === PLAYER;
+  var mainColor   = p.type === KING
+    ? (isPlayerPiece ? C.playerKing : C.aiKing)
+    : (isPlayerPiece ? C.playerMan  : C.aiMan);
+  var borderColor = isPlayerPiece ? C.playerBorder : C.aiBorder;
+
+  // Shadow
+  ctx.beginPath();
+  ctx.arc(cx + 2, cy + 2, radius, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(0,0,0,0.45)';
+  ctx.fill();
+
+  // Main circle with radial gradient
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  var grad = ctx.createRadialGradient(cx - radius * 0.3, cy - radius * 0.3, radius * 0.1, cx, cy, radius);
+  grad.addColorStop(0, lighten(mainColor, 0.35));
+  grad.addColorStop(1, mainColor);
+  ctx.fillStyle = grad;
+  ctx.fill();
+  ctx.strokeStyle = borderColor;
+  ctx.lineWidth = 2.5;
+  ctx.stroke();
+
+  // King indicator
+  if (p.type === KING) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius * 0.45, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.font = 'bold ' + Math.round(SQ * 0.32) + 'px serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('♛', cx, cy + 1);
+  }
+
+  // Mid-chain pulsing border
+  if (midChain && midChain.row === r && midChain.col === c) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius + 5, 0, Math.PI * 2);
+    ctx.strokeStyle = '#ff0';
+    ctx.lineWidth = 3;
+    ctx.setLineDash([6, 4]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+}
+
+function drawPieces() {
+  for (var r = 0; r < ROWS; r++) {
+    for (var c = 0; c < COLS; c++) {
+      var p = board[r][c];
+      if (p) drawPiece(r, c, p);
+    }
+  }
+}
+
+function render() {
+  ctx.clearRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
+  drawBoard();
+  drawHighlights();
+  drawPieces();
+  if (aiAnim) {
+    ctx.strokeStyle = 'rgba(255,220,0,0.7)';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(aiAnim.from.col * SQ + 1.5, aiAnim.from.row * SQ + 1.5, SQ - 3, SQ - 3);
+    ctx.strokeRect(aiAnim.to.col * SQ + 1.5, aiAnim.to.row * SQ + 1.5, SQ - 3, SQ - 3);
+  }
+}
+
+// ============================================================
+// Status helpers
+// ============================================================
+function setStatus(text, cls) {
+  statusEl.textContent = text;
+  statusEl.className = cls || '';
+}
+
+// ============================================================
+// Game flow
+// ============================================================
+function checkGameOver() {
+  var playerMoves = getLegalMovesForOwner(board, PLAYER);
+  var aiMoves     = getLegalMovesForOwner(board, AI);
+  if (playerMoves.length === 0 && aiMoves.length === 0) return 'draw';
+  if (playerMoves.length === 0) return 'ai_wins';
+  if (aiMoves.length === 0)     return 'player_wins';
+  return null;
+}
+
+function endGame(result) {
+  gameOver = true;
+  render();
+  if (result === 'player_wins')    setStatus('You win! Congratulations!', 'winning');
+  else if (result === 'ai_wins')   setStatus('AI wins! Better luck next time.', 'losing');
+  else                             setStatus("It's a draw!");
+}
+
+function startPlayerTurn() {
+  currentTurn = PLAYER;
+  legalMoves = getLegalMovesForOwner(board, PLAYER);
+  selected = null;
+  selectedMoves = [];
+  midChain = null;
+
+  var result = checkGameOver();
+  if (result) { endGame(result); return; }
+
+  setStatus('Your turn');
+  render();
+}
+
+function scheduleAIMove() {
+  if (aiTimer) clearTimeout(aiTimer);
+  aiTimer = setTimeout(executeAIMove, 150);
+}
+
+function executeAIMove() {
+  aiTimer = null;
+  // Bail out if paused, game over, or not AI turn
+  if (paused || gameOver || currentTurn !== AI) return;
+
+  var result = checkGameOver();
+  if (result) { endGame(result); return; }
+
+  var difficulty = diffSel.value;
+  var move = getBestMove(board, difficulty);
+  if (!move) { endGame('player_wins'); return; }
+
+  var dest = move.steps[move.steps.length - 1];
+  aiAnim = { from: move.from, to: dest };
+  render();
+
+  setTimeout(function() {
+    aiAnim = null;
+    if (paused || gameOver || currentTurn !== AI) return;
+    applyMove(board, move);
+    result = checkGameOver();
+    if (result) { render(); endGame(result); return; }
+    startPlayerTurn();
+  }, 500);
+}
+
+function startAITurn() {
+  currentTurn = AI;
+  selected = null;
+  selectedMoves = [];
+  setStatus('AI thinking...', 'thinking');
+  render();
+
+  if (!paused) {
+    scheduleAIMove();
+  }
+  // If paused, doResume() will call scheduleAIMove() when unpaused
+}
+
+// ============================================================
+// Player interaction
+// ============================================================
+canvas.addEventListener('click', function(e) {
+  if (gameOver || currentTurn !== PLAYER || paused) return;
+
+  var rect = canvas.getBoundingClientRect();
+  var scaleX = CANVAS_SIZE / rect.width;
+  var scaleY = CANVAS_SIZE / rect.height;
+  var mx = (e.clientX - rect.left) * scaleX;
+  var my = (e.clientY - rect.top)  * scaleY;
+  var col = Math.floor(mx / SQ);
+  var row = Math.floor(my / SQ);
+
+  if (!inBounds(row, col)) return;
+  handleClick(row, col);
+});
+
+function handleClick(row, col) {
+  if (selected) {
+    // Try destination
+    var matchingMoves = [];
+    for (var i = 0; i < selectedMoves.length; i++) {
+      var mv = selectedMoves[i];
+      var dest = mv.steps[mv.steps.length - 1];
+      if (dest.row === row && dest.col === col) matchingMoves.push(mv);
+    }
+
+    if (matchingMoves.length > 0) {
+      var move = matchingMoves[0];
+      applyMove(board, move);
+      selected = null;
+      selectedMoves = [];
+      midChain = null;
+
+      var result = checkGameOver();
+      if (result) { render(); endGame(result); return; }
+
+      startAITurn();
+      return;
+    }
+
+    // Re-select another own piece (only if not mid-chain)
+    if (!midChain) {
+      var p = board[row][col];
+      if (p && p.owner === PLAYER) {
+        selectPiece(row, col);
+        return;
+      }
+      // Deselect
+      selected = null;
+      selectedMoves = [];
+      render();
+    }
+    return;
+  }
+
+  // No piece selected yet
+  var p = board[row][col];
+  if (p && p.owner === PLAYER) {
+    if (midChain && (midChain.row !== row || midChain.col !== col)) return;
+    selectPiece(row, col);
+  }
+}
+
+function selectPiece(row, col) {
+  var pieceMoves = [];
+  for (var i = 0; i < legalMoves.length; i++) {
+    var mv = legalMoves[i];
+    if (mv.from.row === row && mv.from.col === col) pieceMoves.push(mv);
+  }
+  if (pieceMoves.length === 0) return; // mandatory capture is elsewhere
+
+  selected = { row: row, col: col };
+  selectedMoves = pieceMoves;
+  render();
+}
+
+// ============================================================
+// New Game
+// ============================================================
+function newGame() {
+  if (aiTimer) { clearTimeout(aiTimer); aiTimer = null; }
+  gameOver = false;
+  selected = null;
+  selectedMoves = [];
+  midChain = null;
+  legalMoves = [];
+  currentTurn = PLAYER;
+  initBoard();
+  startPlayerTurn();
+}
+
+newBtn.addEventListener('click', newGame);
+
+// ============================================================
+// Start
+// ============================================================
+newGame();
+</script>
+</body>
+</html>

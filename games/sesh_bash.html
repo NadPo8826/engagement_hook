@@ -1,0 +1,710 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Sesh Bash</title>
+<style>
+  body { margin:0; background:#0f0f0f; display:flex; flex-direction:column; align-items:center;
+         justify-content:center; min-height:100vh; font-family:system-ui,sans-serif; user-select:none; }
+  #ui { display:flex; align-items:center; gap:10px; margin-bottom:10px; font-size:13px; color:#888; }
+  #ui select, #ui button { background:#1e1e1e; border:1px solid #333; color:#aaa; border-radius:4px;
+    padding:4px 10px; cursor:pointer; font-size:12px; }
+  #ui button:hover { background:#2a2a2a; }
+  canvas { display:block; border-radius:6px; }
+  #status { margin-top:8px; font-size:13px; color:#777; min-height:18px; text-align:center; }
+  #roll-btn { margin-top:8px; padding:6px 24px; background:#1a3a1a; border:1px solid #2a6a2a;
+    color:#4ade80; border-radius:5px; cursor:pointer; font-size:13px; display:none; }
+  #roll-btn:hover { background:#1f4a1f; }
+</style>
+</head>
+<body>
+<div id="ui">
+  <span style="font-weight:700;color:#fff;font-size:14px;">Sesh Bash</span>
+  <span style="color:#333">|</span>
+  <select id="diff-sel"><option value="easy">Easy</option><option value="medium" selected>Medium</option><option value="hard">Hard</option></select>
+  <button onclick="newGame()">New Game</button>
+</div>
+<canvas id="c" width="620" height="440"></canvas>
+<button id="roll-btn" onclick="rollDice()">Roll Dice</button>
+<div id="status">Roll to start</div>
+
+<script>
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+const W = 620, H = 440;
+const BAR_X = 290, BAR_W = 40;
+const BOARD_MARGIN = 20;
+const PT_W = 40, PT_H = 160;
+const CHECKER_R = 16;
+
+// Colors
+const C_BG   = '#1a1a1a';
+const C_DARK = '#5c2e0e';  // dark triangles
+const C_LITE = '#0e4a4a';  // light triangles
+const C_FRAME= '#2a2a2a';
+const C_BAR  = '#111';
+const C_WHITE= '#d4c5a0';  // player checkers
+const C_BLACK= '#c04020';  // AI checkers
+
+// --- State ---
+// Board: array[24] of {count, owner: 0=player 1=AI}
+// Bar:   {0: n, 1: n}
+// BornOff: {0: n, 1: n}
+let board, bar, bornOff, turn, dice, diceLeft, selected, phase, gameOver;
+let paused = false, autoPaused = false;
+let aiAnimMove = null; // {from, to} while animating an AI checker move
+
+function doPause(auto=false) { if (paused) return; paused=true; autoPaused=auto; }
+function doResume(onlyIfAuto=false) {
+  if (!paused) return;
+  if (onlyIfAuto && !autoPaused) return;
+  paused=false; autoPaused=false;
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) doPause(true); });
+window.addEventListener('message', e => {
+  if (e.data === 'gamezone:pause') doPause(true);
+  if (e.data === 'gamezone:resume') doResume(true);
+});
+
+function newGame() {
+  // Standard backgammon starting position
+  // Points 1-24; player moves 24->1, AI moves 1->24
+  board = Array(24).fill(null).map(() => ({count:0, owner:-1}));
+  // Standard setup
+  function place(pt, owner, count) { board[pt-1] = {count, owner}; }
+  place(1,  1, 2);  place(6,  0, 5);  place(8,  0, 3);  place(12, 1, 5);
+  place(13, 0, 5);  place(17, 1, 3);  place(19, 1, 5);  place(24, 0, 2);
+  bar      = {0:0, 1:0};
+  bornOff  = {0:0, 1:0};
+  turn     = 0;  // 0=player, 1=AI
+  dice     = [];
+  diceLeft = [];
+  selected = null;
+  phase    = 'roll'; // roll | move | ai
+  gameOver = false;
+  document.getElementById('roll-btn').style.display = 'block';
+  setStatus('Roll the dice!');
+  render();
+}
+
+// --- Dice ---
+function rollDice() {
+  if (phase !== 'roll' || turn !== 0 || paused) return;
+  const d1 = Math.ceil(Math.random()*6), d2 = Math.ceil(Math.random()*6);
+  dice = [d1, d2];
+  diceLeft = d1===d2 ? [d1,d1,d1,d1] : [d1,d2];
+  document.getElementById('roll-btn').style.display = 'none';
+  if (!hasLegalMoves(0)) {
+    setStatus('No moves — turn passes to AI');
+    setTimeout(aiTurn, 900);
+    return;
+  }
+  phase = 'move';
+  setStatus("Your turn — move a checker");
+  render();
+}
+
+// --- Legal move generation ---
+// player=0 moves from high to low (dir=-1), AI=1 moves low to high (dir=+1)
+function direction(player) { return player===0 ? -1 : 1; }
+
+function canBearOff(player) {
+  // All checkers in home board
+  const homeStart = player===0 ? 0 : 18;  // points 1-6 for p0, 19-24 for p1
+  const homeEnd   = player===0 ? 5 : 23;
+  if (bar[player] > 0) return false;
+  for (let i=0; i<24; i++) {
+    if (i < homeStart || i > homeEnd) {
+      if (board[i].owner === player && board[i].count > 0) return false;
+    }
+  }
+  return true;
+}
+
+function getLegalMoves(player) {
+  // Returns array of {from, to} where from/to are 0-23, or {from:'bar', to} or {from, to:'off'}
+  const moves = [];
+  const dir = direction(player);
+  const dice_set = [...new Set(diceLeft)];
+
+  function tryMove(from, die) {
+    let to;
+    if (from === 'bar') {
+      // Re-enter: player 0 enters at points 19-24 (indices 18-23), player 1 at 1-6 (0-5)
+      to = player===0 ? (24 - die) : (die - 1);
+    } else {
+      to = from + dir * die;
+    }
+    // Bear off
+    if (player===0 && to < 0) {
+      if (!canBearOff(player)) return;
+      // exact or highest
+      if (from === 0) { moves.push({from, to:'off', die}); return; }
+      // can use higher die only if no pieces on higher points
+      let ok = true;
+      if (to < -1) { // die > from+1 (0-indexed), need no pieces on points above from
+        for (let i=from+1; i<=5; i++) {
+          if (board[i].owner===0 && board[i].count>0) { ok=false; break; }
+        }
+      }
+      if (ok) moves.push({from, to:'off', die});
+      return;
+    }
+    if (player===1 && to > 23) {
+      if (!canBearOff(player)) return;
+      if (from === 23) { moves.push({from, to:'off', die}); return; }
+      let ok = true;
+      if (to > 24) {
+        for (let i=from-1; i>=18; i--) {
+          if (board[i].owner===1 && board[i].count>0) { ok=false; break; }
+        }
+      }
+      if (ok) moves.push({from, to:'off', die});
+      return;
+    }
+    if (to < 0 || to > 23) return;
+    const dest = board[to];
+    if (dest.count >= 2 && dest.owner !== player) return; // blocked
+    moves.push({from, to, die});
+  }
+
+  if (bar[player] > 0) {
+    dice_set.forEach(d => tryMove('bar', d));
+  } else {
+    dice_set.forEach(d => {
+      for (let i=0; i<24; i++) {
+        if (board[i].owner===player && board[i].count>0) tryMove(i, d);
+      }
+    });
+  }
+  return moves;
+}
+
+function hasLegalMoves(player) {
+  return getLegalMoves(player).length > 0;
+}
+
+// --- Execute move ---
+function executeMove(player, from, to, die) {
+  // Remove die from diceLeft
+  const idx = diceLeft.indexOf(die);
+  if (idx !== -1) diceLeft.splice(idx, 1);
+
+  function removeFrom(pt) {
+    if (pt === 'bar') { bar[player]--; }
+    else { board[pt].count--; if (board[pt].count===0) board[pt].owner=-1; }
+  }
+  function addTo(pt) {
+    if (pt === 'off') { bornOff[player]++; return; }
+    const dest = board[pt];
+    if (dest.count===1 && dest.owner !== player) {
+      // Hit — send to bar
+      bar[dest.owner]++;
+      dest.count = 0; dest.owner = -1;
+    }
+    if (dest.count===0) dest.owner = player;
+    dest.count++;
+  }
+  removeFrom(from);
+  addTo(to);
+
+  if (bornOff[player] >= 15) {
+    gameOver = true;
+    phase = 'done';
+    setStatus(player===0 ? 'You win! Mazel tov!' : 'AI wins!');
+    document.getElementById('roll-btn').style.display = 'none';
+    render();
+    return;
+  }
+
+  // Check if more dice left and legal moves exist
+  if (diceLeft.length > 0 && hasLegalMoves(player)) {
+    render();
+    return;
+  }
+
+  // End of turn
+  turn = 1 - turn;
+  dice = []; diceLeft = [];
+  selected = null;
+  if (turn === 0) {
+    phase = 'roll';
+    document.getElementById('roll-btn').style.display = 'block';
+    setStatus('Your turn — roll the dice');
+  } else {
+    phase = 'ai';
+    setStatus('AI is thinking…');
+    setTimeout(aiTurn, 600);
+  }
+  render();
+}
+
+// --- AI ---
+function pipCount(player) {
+  let pip = 0;
+  const dir = player===0 ? 1 : 0;
+  for (let i=0; i<24; i++) {
+    if (board[i].owner===player) {
+      const dist = player===0 ? (i+1) : (24-i);
+      pip += dist * board[i].count;
+    }
+  }
+  pip += bar[player] * (player===0 ? 25 : 25);
+  return pip;
+}
+
+function blotCount(player) {
+  let n = 0;
+  for (let i=0; i<24; i++) if (board[i].owner===player && board[i].count===1) n++;
+  return n + bar[player];
+}
+
+function evalBoard(player) {
+  const diff = pipCount(player) - pipCount(1-player);
+  const diff2 = blotCount(player) - blotCount(1-player);
+  return -diff - diff2*8 + bornOff[player]*20;
+}
+
+function cloneState() {
+  return {
+    board: board.map(p => ({...p})),
+    bar: {...bar},
+    bornOff: {...bornOff},
+  };
+}
+
+function restoreState(s) {
+  board = s.board.map(p => ({...p}));
+  bar   = {...s.bar};
+  bornOff = {...s.bornOff};
+}
+
+function aiPick(player, difficulty) {
+  const moves = getLegalMoves(player);
+  if (!moves.length) return null;
+
+  if (difficulty === 'easy') {
+    return moves[Math.floor(Math.random()*moves.length)];
+  }
+
+  if (difficulty === 'hard') {
+    return aiPickSequence(player);
+  }
+
+  // Medium: greedy single-move
+  let best = -Infinity, bestMove = moves[0];
+  const saved = cloneState();
+  const savedDice = [...diceLeft];
+  const seen = new Set();
+  for (const mv of moves) {
+    const key = mv.from + ',' + mv.to;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    executeMoveSim(player, mv.from, mv.to, mv.die);
+    const score = evalBoard(player);
+    if (score > best) { best = score; bestMove = mv; }
+    restoreState(saved);
+    diceLeft = [...savedDice];
+  }
+  return bestMove;
+}
+
+// Hard: exhaustive search over all complete move sequences this turn
+function aiPickSequence(player) {
+  const moves = getLegalMoves(player);
+  if (!moves.length) return null;
+
+  function search() {
+    const ms = getLegalMoves(player);
+    if (!ms.length || !diceLeft.length) return evalBoard(player);
+    const seen2 = new Set();
+    let best = -Infinity;
+    for (const mv of ms) {
+      const key = mv.from + ',' + mv.to;
+      if (seen2.has(key)) continue;
+      seen2.add(key);
+      const snap = cloneState(); const snapD = [...diceLeft];
+      executeMoveSim(player, mv.from, mv.to, mv.die);
+      const s = search();
+      if (s > best) best = s;
+      restoreState(snap); diceLeft = [...snapD];
+    }
+    return best;
+  }
+
+  const saved = cloneState(); const savedDice = [...diceLeft];
+  let bestScore = -Infinity, bestMove = moves[0];
+  const seen = new Set();
+  for (const mv of moves) {
+    const key = mv.from + ',' + mv.to;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const snap = cloneState(); const snapD = [...diceLeft];
+    executeMoveSim(player, mv.from, mv.to, mv.die);
+    const score = search();
+    if (score > bestScore) { bestScore = score; bestMove = mv; }
+    restoreState(snap); diceLeft = [...snapD];
+  }
+  restoreState(saved); diceLeft = [...savedDice];
+  return bestMove;
+}
+
+function executeMoveSim(player, from, to, die) {
+  const idx = diceLeft.indexOf(die);
+  if (idx !== -1) diceLeft.splice(idx, 1);
+  function removeFrom(pt) {
+    if (pt==='bar') { bar[player]--; }
+    else { board[pt].count--; if (board[pt].count===0) board[pt].owner=-1; }
+  }
+  function addTo(pt) {
+    if (pt==='off') { bornOff[player]++; return; }
+    const dest = board[pt];
+    if (dest.count===1 && dest.owner !== player) { bar[dest.owner]++; dest.count=0; dest.owner=-1; }
+    if (dest.count===0) dest.owner = player;
+    dest.count++;
+  }
+  removeFrom(from); addTo(to);
+}
+
+function aiTurn() {
+  if (paused) { setTimeout(aiTurn, 500); return; }
+  if (turn !== 1 || gameOver) return;
+
+  const d1 = Math.ceil(Math.random()*6), d2 = Math.ceil(Math.random()*6);
+  dice = [d1, d2];
+  diceLeft = d1===d2 ? [d1,d1,d1,d1] : [d1,d2];
+
+  const diff = document.getElementById('diff-sel').value;
+
+  function playOneDie() {
+    if (diceLeft.length === 0 || !hasLegalMoves(1) || gameOver) {
+      // End AI turn
+      turn = 0; dice = []; diceLeft = []; selected = null;
+      phase = 'roll';
+      document.getElementById('roll-btn').style.display = 'block';
+      setStatus('Your turn — roll the dice');
+      render();
+      return;
+    }
+    const mv = aiPick(1, diff);
+    if (!mv) {
+      turn = 0; dice = []; diceLeft = []; selected = null;
+      phase = 'roll';
+      document.getElementById('roll-btn').style.display = 'block';
+      setStatus('Your turn — roll the dice');
+      render();
+      return;
+    }
+    aiAnimMove = { from: mv.from, to: mv.to };
+    render();
+    setTimeout(function() {
+      aiAnimMove = null;
+      executeMove(1, mv.from, mv.to, mv.die);
+      if (!gameOver && turn === 1) {
+        setTimeout(playOneDie, 400);
+      }
+    }, 350);
+  }
+
+  render();
+  setTimeout(playOneDie, 300);
+}
+
+// --- Click handling ---
+cv.addEventListener('click', e => {
+  if (phase !== 'move' || turn !== 0 || paused || gameOver) return;
+  const rect = cv.getBoundingClientRect();
+  const mx = (e.clientX - rect.left) * (W / rect.width);
+  const my = (e.clientY - rect.top)  * (H / rect.height);
+  const clicked = hitTest(mx, my);
+  if (clicked === null) return;
+
+  const moves = getLegalMoves(0);
+
+  if (selected === null) {
+    // Try to select
+    if (bar[0] > 0) {
+      if (clicked === 'bar0') { selected = 'bar'; render(); }
+      return;
+    }
+    if (clicked !== 'bar0' && clicked !== 'off0' && typeof clicked === 'number') {
+      if (board[clicked].owner===0 && board[clicked].count>0) {
+        const hasMoves = moves.some(m => m.from === clicked);
+        if (hasMoves) { selected = clicked; render(); }
+      }
+    }
+  } else {
+    // Try to move selected → clicked
+    const from = selected === 'bar' ? 'bar' : selected;
+    const validMoves = moves.filter(m => m.from === from && (m.to === clicked || (m.to === 'off' && clicked === 'off0')));
+    if (validMoves.length > 0) {
+      const mv = validMoves[0];
+      selected = null;
+      executeMove(0, mv.from, mv.to, mv.die);
+    } else if (typeof clicked === 'number' && board[clicked].owner===0 && board[clicked].count>0) {
+      // Reselect
+      const hasMoves = moves.some(m => m.from === clicked);
+      selected = hasMoves ? clicked : null;
+      render();
+    } else {
+      selected = null;
+      render();
+    }
+  }
+});
+
+function hitTest(mx, my) {
+  // Bar player area
+  if (mx > BAR_X && mx < BAR_X+BAR_W && my > H/2 && my < H) return 'bar0';
+  // Bear-off area player (right side bottom)
+  if (mx > W-BOARD_MARGIN-18 && my > H/2) return 'off0';
+  // Points
+  for (let i=0; i<24; i++) {
+    const {px, py, bottom} = pointGeom(i);
+    const top = bottom ? H - BOARD_MARGIN : BOARD_MARGIN;
+    const ptH = bottom ? -(H/2 - BOARD_MARGIN*2) : (H/2 - BOARD_MARGIN*2);
+    if (mx > px && mx < px+PT_W) {
+      if (bottom && my > H/2 && my < H-BOARD_MARGIN) return i;
+      if (!bottom && my > BOARD_MARGIN && my < H/2) return i;
+    }
+  }
+  return null;
+}
+
+// --- Geometry ---
+function pointGeom(i) {
+  // i: 0-11 bottom row (right to left = points 1-12), 12-23 top (left to right = points 13-24)
+  const bottom = i < 12;
+  const col    = bottom ? (11 - i) : (i - 12);
+  let px = col < 6
+    ? BOARD_MARGIN + col * PT_W
+    : BAR_X + BAR_W + (col - 6) * PT_W;
+  const py = bottom ? H - BOARD_MARGIN : BOARD_MARGIN;
+  return {px, py, bottom};
+}
+
+// --- Rendering ---
+function render() {
+  ctx.fillStyle = C_BG;
+  ctx.fillRect(0, 0, W, H);
+
+  // Board frame
+  ctx.fillStyle = '#222';
+  ctx.fillRect(BOARD_MARGIN-4, BOARD_MARGIN-4, W-BOARD_MARGIN*2+8-4, H-BOARD_MARGIN*2+8);
+
+  // Board surface
+  ctx.fillStyle = '#1e1e1e';
+  ctx.fillRect(BOARD_MARGIN, BOARD_MARGIN, W-BOARD_MARGIN*2-4, H-BOARD_MARGIN*2);
+
+  // Draw triangles
+  for (let i=0; i<24; i++) {
+    const {px, py, bottom} = pointGeom(i);
+    const color = (i % 2 === 0) ? C_DARK : C_LITE;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    const tipY = bottom ? BOARD_MARGIN + (H-BOARD_MARGIN*2)/2 : H - BOARD_MARGIN - (H-BOARD_MARGIN*2)/2;
+    ctx.moveTo(px, py);
+    ctx.lineTo(px + PT_W, py);
+    ctx.lineTo(px + PT_W/2, tipY);
+    ctx.closePath();
+    ctx.fill();
+
+    // Point number
+    ctx.fillStyle = '#333';
+    ctx.font = '9px system-ui';
+    ctx.textAlign = 'center';
+    const ptNum = bottom ? (i+1) : (i+1);
+    ctx.fillText(String(ptNum), px + PT_W/2, bottom ? H - BOARD_MARGIN + 12 : BOARD_MARGIN - 4);
+  }
+
+  // Bar
+  ctx.fillStyle = C_BAR;
+  ctx.fillRect(BAR_X, BOARD_MARGIN, BAR_W, H - BOARD_MARGIN*2);
+  ctx.strokeStyle = '#333';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(BAR_X, BOARD_MARGIN, BAR_W, H - BOARD_MARGIN*2);
+
+  // Center divider
+  ctx.strokeStyle = '#2a2a2a';
+  ctx.beginPath(); ctx.moveTo(BOARD_MARGIN, H/2); ctx.lineTo(BAR_X, H/2); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(BAR_X+BAR_W, H/2); ctx.lineTo(W-BOARD_MARGIN-4, H/2); ctx.stroke();
+
+  // Bear-off areas (right side)
+  ctx.fillStyle = '#111';
+  ctx.fillRect(W-BOARD_MARGIN-20, BOARD_MARGIN, 16, H-BOARD_MARGIN*2);
+  ctx.strokeStyle = '#333'; ctx.strokeRect(W-BOARD_MARGIN-20, BOARD_MARGIN, 16, H-BOARD_MARGIN*2);
+  ctx.fillStyle = '#444'; ctx.font = '8px system-ui'; ctx.textAlign = 'center';
+  ctx.fillText('OFF', W-BOARD_MARGIN-12, H/2-2);
+
+  // Draw checkers on board
+  for (let i=0; i<24; i++) {
+    const {px, py, bottom} = pointGeom(i);
+    const pt = board[i];
+    if (pt.count === 0) continue;
+    const color = pt.owner === 0 ? C_WHITE : C_BLACK;
+    for (let k=0; k<Math.min(pt.count, 5); k++) {
+      const cy = bottom ? py - CHECKER_R - k*(CHECKER_R*2+1) - 2 : py + CHECKER_R + k*(CHECKER_R*2+1) + 2;
+      drawChecker(px + PT_W/2, cy, color, i===selected && pt.owner===0);
+    }
+    if (pt.count > 5) {
+      const cy = bottom ? py - CHECKER_R*5*2 - 10 : py + CHECKER_R*5*2 + 10;
+      ctx.fillStyle = '#fff'; ctx.font = 'bold 10px system-ui'; ctx.textAlign = 'center';
+      ctx.fillText('×'+pt.count, px + PT_W/2, cy);
+    }
+  }
+
+  // Legal move highlights
+  if (selected !== null && phase === 'move') {
+    const from = selected === 'bar' ? 'bar' : selected;
+    const moves = getLegalMoves(0).filter(m => m.from === from);
+    moves.forEach(mv => {
+      if (mv.to === 'off') {
+        ctx.strokeStyle = '#4ade80'; ctx.lineWidth = 2;
+        ctx.strokeRect(W-BOARD_MARGIN-20, BOARD_MARGIN, 16, H/2-BOARD_MARGIN);
+      } else {
+        const {px: tx, py: ty, bottom: tb} = pointGeom(mv.to);
+        ctx.fillStyle = 'rgba(74,222,128,0.3)';
+        ctx.beginPath();
+        const tipY2 = tb ? BOARD_MARGIN + (H-BOARD_MARGIN*2)/2 : H - BOARD_MARGIN - (H-BOARD_MARGIN*2)/2;
+        ctx.moveTo(tx, ty); ctx.lineTo(tx+PT_W, ty); ctx.lineTo(tx+PT_W/2, tipY2);
+        ctx.closePath(); ctx.fill();
+      }
+    });
+  }
+
+  // Bar checkers
+  drawBarCheckers();
+
+  // Born-off counts
+  drawBornOff();
+
+  // Dice
+  drawDice();
+
+  // Pip counts
+  ctx.fillStyle = '#444'; ctx.font = '11px system-ui'; ctx.textAlign = 'left';
+  ctx.fillText('You: ' + pipCount(0) + ' pip', 4, H - 4);
+  ctx.textAlign = 'right';
+  ctx.fillText('AI: ' + pipCount(1) + ' pip', W-4, 14);
+
+  // AI move animation: glow on from-checker and dot on to-triangle
+  if (aiAnimMove !== null) {
+    const from = aiAnimMove.from;
+    const to   = aiAnimMove.to;
+
+    // Glow ring on the from-checker (or bar)
+    if (from === 'bar') {
+      // AI checkers on top half of bar
+      const cy = H * 0.25;
+      ctx.beginPath(); ctx.arc(BAR_X + BAR_W/2, cy, CHECKER_R + 5, 0, Math.PI*2);
+      ctx.strokeStyle = 'rgba(255,220,0,0.85)'; ctx.lineWidth = 3; ctx.stroke();
+    } else if (typeof from === 'number') {
+      const {px: fpx, py: fpy, bottom: fb} = pointGeom(from);
+      const fcy = fb ? fpy - CHECKER_R - 2 : fpy + CHECKER_R + 2;
+      ctx.beginPath(); ctx.arc(fpx + PT_W/2, fcy, CHECKER_R + 5, 0, Math.PI*2);
+      ctx.strokeStyle = 'rgba(255,220,0,0.85)'; ctx.lineWidth = 3; ctx.stroke();
+    }
+
+    // Arrow dot on the to-triangle apex (or off area)
+    if (to === 'off') {
+      ctx.beginPath(); ctx.arc(W - BOARD_MARGIN - 12, BOARD_MARGIN + 10, 6, 0, Math.PI*2);
+      ctx.fillStyle = 'rgba(255,220,0,0.85)'; ctx.fill();
+    } else if (typeof to === 'number') {
+      const {px: tpx, py: tpy, bottom: tb} = pointGeom(to);
+      const tipY = tb ? BOARD_MARGIN + (H - BOARD_MARGIN*2)/2 : H - BOARD_MARGIN - (H - BOARD_MARGIN*2)/2;
+      ctx.beginPath(); ctx.arc(tpx + PT_W/2, tipY, 6, 0, Math.PI*2);
+      ctx.fillStyle = 'rgba(255,220,0,0.85)'; ctx.fill();
+    }
+  }
+}
+
+function drawChecker(cx, cy, color, highlight) {
+  ctx.beginPath(); ctx.arc(cx, cy, CHECKER_R, 0, Math.PI*2);
+  ctx.fillStyle = color; ctx.fill();
+  ctx.strokeStyle = highlight ? '#4ade80' : (color===C_WHITE ? '#888' : '#802010');
+  ctx.lineWidth = highlight ? 2.5 : 1.5;
+  ctx.stroke();
+  // Shine
+  ctx.beginPath(); ctx.arc(cx-4, cy-4, 5, 0, Math.PI*2);
+  ctx.fillStyle = 'rgba(255,255,255,0.15)'; ctx.fill();
+}
+
+function drawBarCheckers() {
+  // Player (0) on bottom half of bar
+  for (let k=0; k<bar[0]; k++) {
+    const cy = H*0.75 - k*(CHECKER_R*2+2);
+    const highlighted = selected === 'bar';
+    drawChecker(BAR_X + BAR_W/2, cy, C_WHITE, highlighted);
+  }
+  // AI (1) on top half
+  for (let k=0; k<bar[1]; k++) {
+    const cy = H*0.25 + k*(CHECKER_R*2+2);
+    drawChecker(BAR_X + BAR_W/2, cy, C_BLACK, false);
+  }
+}
+
+function drawBornOff() {
+  const offX = W - BOARD_MARGIN - 12;
+  // Player (bottom)
+  ctx.fillStyle = C_WHITE;
+  for (let k=0; k<Math.min(bornOff[0],5); k++) {
+    ctx.beginPath(); ctx.arc(offX, H-BOARD_MARGIN-4 - k*8, 5, 0, Math.PI*2); ctx.fill();
+  }
+  if (bornOff[0] > 0) {
+    ctx.fillStyle = '#aaa'; ctx.font = '9px system-ui'; ctx.textAlign = 'center';
+    ctx.fillText(bornOff[0], offX, H/2+14);
+  }
+  // AI (top)
+  ctx.fillStyle = C_BLACK;
+  for (let k=0; k<Math.min(bornOff[1],5); k++) {
+    ctx.beginPath(); ctx.arc(offX, BOARD_MARGIN+4 + k*8, 5, 0, Math.PI*2); ctx.fill();
+  }
+  if (bornOff[1] > 0) {
+    ctx.fillStyle = '#aaa'; ctx.font = '9px system-ui'; ctx.textAlign = 'center';
+    ctx.fillText(bornOff[1], offX, H/2-6);
+  }
+}
+
+function drawDie(x, y, val) {
+  ctx.fillStyle = '#f5f0e0'; ctx.strokeStyle = '#888'; ctx.lineWidth = 1.5;
+  const s = 28;
+  roundRect(ctx, x, y, s, s, 4); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#222';
+  const dots = {
+    1:[[14,14]], 2:[[7,7],[21,21]], 3:[[7,7],[14,14],[21,21]],
+    4:[[7,7],[21,7],[7,21],[21,21]], 5:[[7,7],[21,7],[14,14],[7,21],[21,21]],
+    6:[[7,7],[21,7],[7,14],[21,14],[7,21],[21,21]]
+  };
+  (dots[val]||[]).forEach(([dx,dy]) => {
+    ctx.beginPath(); ctx.arc(x+dx, y+dy, 3, 0, Math.PI*2); ctx.fill();
+  });
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x+r, y); ctx.lineTo(x+w-r, y); ctx.arcTo(x+w,y,x+w,y+r,r);
+  ctx.lineTo(x+w, y+h-r); ctx.arcTo(x+w,y+h,x+w-r,y+h,r);
+  ctx.lineTo(x+r, y+h); ctx.arcTo(x,y+h,x,y+h-r,r);
+  ctx.lineTo(x, y+r); ctx.arcTo(x,y,x+r,y,r); ctx.closePath();
+}
+
+function drawDice() {
+  if (!dice.length) return;
+  const used = diceLeft.slice();
+  dice.forEach((d, i) => {
+    const spent = !used.includes(d) || (used.splice(used.indexOf(d), 1), false);
+    const alpha = diceLeft.includes(d) ? 1 : 0.35;
+    ctx.globalAlpha = alpha;
+    drawDie(BAR_X + BAR_W/2 - 30 + i*32, H/2 - 14, d);
+    ctx.globalAlpha = 1;
+  });
+}
+
+function setStatus(msg) {
+  document.getElementById('status').textContent = msg;
+}
+
+newGame();
+</script>
+</body>
+</html>

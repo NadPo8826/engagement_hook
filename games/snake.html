@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Snake</title>
+<style>
+  body { margin: 0; background: #111; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; font-family: system-ui, sans-serif; }
+  #score { color: #888; font-size: 13px; margin-bottom: 10px; }
+  canvas { border: 2px solid #2a2a2a; border-radius: 4px; }
+  #msg { color: #555; font-size: 13px; margin-top: 10px; min-height: 18px; }
+</style>
+</head>
+<body>
+<div id="score">Score: <span id="s">0</span> &nbsp;|&nbsp; Best: <span id="b">0</span></div>
+<canvas id="c" width="400" height="400" tabindex="0"></canvas>
+<div id="msg">Arrow keys · P to pause</div>
+<script>
+const COLS = 20, ROWS = 20, CELL = 20;
+const canvas  = document.getElementById('c');
+const ctx     = canvas.getContext('2d');
+const scoreEl = document.getElementById('s');
+const bestEl  = document.getElementById('b');
+const msgEl   = document.getElementById('msg');
+let snake, dir, dirQueue, food, score, alive, paused, autoPaused, iv;
+let bestScore = 0;
+fetch('/api/scores?game=snake').then(r => r.json()).then(d => {
+  if (d.entries && d.entries[0]) { bestScore = d.entries[0].score; bestEl.textContent = bestScore; }
+}).catch(() => {});
+
+function submitScore(val) {
+  fetch('/api/scores', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ game: 'snake', score: val, date: new Date().toISOString() })
+  }).then(r => r.json()).then(d => {
+    if (d.entries && d.entries[0]) { bestScore = d.entries[0].score; bestEl.textContent = bestScore; }
+    window.parent.postMessage({ type: 'gamezone:score-submitted', rank: d.rank, score: val }, '*');
+  }).catch(() => {});
+}
+
+function init() {
+  snake      = [{x:10,y:10},{x:9,y:10},{x:8,y:10}];
+  dir        = {x:1, y:0};
+  dirQueue   = [];
+  score      = 0; alive = true; paused = false; autoPaused = false;
+  scoreEl.textContent = 0;
+  msgEl.textContent   = 'Arrow keys · P to pause';
+  placeFood();
+  clearInterval(iv);
+  iv = setInterval(tick, 140);
+}
+
+function placeFood() {
+  let p;
+  do { p = {x: Math.floor(Math.random()*COLS), y: Math.floor(Math.random()*ROWS)}; }
+  while (snake.some(s => s.x===p.x && s.y===p.y));
+  food = p;
+}
+
+function doPause(auto = false) {
+  if (!alive || paused) return;
+  paused = true; autoPaused = auto;
+  clearInterval(iv);
+  draw();
+}
+
+function doResume(onlyIfAuto = false) {
+  if (!paused) return;
+  if (onlyIfAuto && !autoPaused) return;
+  paused = false; autoPaused = false;
+  clearInterval(iv); iv = setInterval(tick, 140);
+  draw();
+}
+
+function tick() {
+  if (!alive || paused) return;
+  if (dirQueue.length > 0) dir = dirQueue.shift();
+  const head = {x: snake[0].x + dir.x, y: snake[0].y + dir.y};
+  if (head.x < 0 || head.x >= COLS || head.y < 0 || head.y >= ROWS || snake.some(s => s.x===head.x && s.y===head.y)) {
+    alive = false; clearInterval(iv);
+    if (score > bestScore) { bestScore = score; bestEl.textContent = bestScore; }
+    if (score > 0) submitScore(score);
+    msgEl.textContent = 'Game over — Space to restart';
+    return;
+  }
+  snake.unshift(head);
+  if (head.x===food.x && head.y===food.y) {
+    score++; scoreEl.textContent = score;
+    placeFood();
+    clearInterval(iv); iv = setInterval(tick, Math.max(70, 140 - score * 3));
+  } else snake.pop();
+  draw();
+}
+
+function draw() {
+  ctx.fillStyle = '#111'; ctx.fillRect(0,0,400,400);
+  snake.forEach((s,i) => {
+    ctx.fillStyle = i===0 ? '#4ade80' : '#16a34a';
+    ctx.fillRect(s.x*CELL+1, s.y*CELL+1, CELL-2, CELL-2);
+  });
+  ctx.fillStyle = '#f59e0b';
+  ctx.beginPath();
+  ctx.arc(food.x*CELL+CELL/2, food.y*CELL+CELL/2, CELL/2-2, 0, Math.PI*2);
+  ctx.fill();
+  if (paused) {
+    ctx.fillStyle = 'rgba(0,0,0,0.65)';
+    ctx.fillRect(0, 0, 400, 400);
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 28px system-ui';
+    ctx.textAlign = 'center';
+    ctx.fillText('PAUSED', 200, 188);
+    ctx.fillStyle = '#666';
+    ctx.font = '14px system-ui';
+    ctx.fillText(autoPaused ? 'window hidden — P to resume' : 'P or Esc to resume', 200, 220);
+    ctx.textAlign = 'left';
+  }
+}
+
+document.addEventListener('keydown', e => {
+  const map = {ArrowUp:{x:0,y:-1}, ArrowDown:{x:0,y:1}, ArrowLeft:{x:-1,y:0}, ArrowRight:{x:1,y:0}};
+  if (!alive && (e.code === 'Space' || map[e.key])) { e.preventDefault(); init(); return; }
+  if (e.code === 'KeyP' || e.code === 'Escape') {
+    if (paused) doResume(); else doPause();
+    return;
+  }
+  const d = map[e.key];
+  if (d) {
+    const last = dirQueue.length > 0 ? dirQueue[dirQueue.length - 1] : dir;
+    if (!(d.x === -last.x && d.y === -last.y) && !(d.x === last.x && d.y === last.y)) {
+      if (dirQueue.length < 3) dirQueue.push(d);
+    }
+    e.preventDefault();
+  }
+});
+
+// Auto-pause when window is minimized or tab is hidden
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) doPause(true);
+});
+
+// Auto-pause/resume from parent (done overlay)
+window.addEventListener('message', e => {
+  if (e.data === 'gamezone:pause')  doPause(true);
+  if (e.data === 'gamezone:resume') doResume(true);
+});
+
+init(); draw();
+canvas.focus();
+</script>
+</body>
+</html>

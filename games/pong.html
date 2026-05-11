@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Pong</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { background: #0a0a0a; display: flex; justify-content: center; align-items: center; height: 100vh; }
+canvas { display: block; cursor: none; }
+</style>
+</head>
+<body>
+<canvas id="c" width="600" height="400"></canvas>
+<script>
+const cv = document.getElementById('c');
+const cx = cv.getContext('2d');
+const W = 600, H = 400, PW = 12, PH = 70, BR = 7;
+const WIN_SCORE = 7;
+
+let paused = false, autoPaused = false;
+function doPause(auto = false) { if (paused) return; paused = true; autoPaused = auto; }
+function doResume(onlyIfAuto = false) {
+  if (!paused) return;
+  if (onlyIfAuto && !autoPaused) return;
+  paused = false; autoPaused = false;
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) doPause(true); });
+window.addEventListener('message', e => {
+  if (e.data === 'gamezone:pause') doPause(true);
+  if (e.data === 'gamezone:resume') doResume(true);
+});
+
+let ps, ai, ball, pScore, aScore, state, flashTimer, flashSide, resetTimer, aiError;
+
+function initBall() {
+  const dir = Math.random() < 0.5 ? -1 : 1;
+  const angle = (Math.random() * 60 - 30) * Math.PI / 180;
+  return { x: W / 2, y: H / 2, vx: dir * 4.5 * Math.cos(angle), vy: 4.5 * Math.sin(angle), speed: 4.5 };
+}
+
+function reset() {
+  ps = { y: H / 2 - PH / 2 };
+  ai = { y: H / 2 - PH / 2 };
+  ball = initBall();
+  pScore = 0; aScore = 0;
+  state = 'playing';
+  flashTimer = 0; flashSide = null; resetTimer = 0; aiError = 0;
+}
+reset();
+
+const keys = {};
+document.addEventListener('keydown', e => {
+  keys[e.key] = true;
+  if ((e.key === 'p' || e.key === 'P') && state === 'playing') {
+    paused ? doResume() : doPause();
+  }
+  if (e.key === 'Escape' && state === 'playing') {
+    paused ? doResume() : doPause();
+  }
+  if (e.key === ' ' && state === 'over') reset();
+  if (['ArrowUp','ArrowDown',' '].includes(e.key)) e.preventDefault();
+});
+document.addEventListener('keyup', e => { keys[e.key] = false; });
+
+cv.addEventListener('mousemove', e => {
+  const r = cv.getBoundingClientRect();
+  ps.y = e.clientY - r.top - PH / 2;
+});
+
+function clampPaddle(p) { p.y = Math.max(0, Math.min(H - PH, p.y)); }
+
+function update() {
+  if (paused || state !== 'playing') return;
+
+  if (resetTimer > 0) { resetTimer--; return; }
+
+  if (keys['ArrowUp'])   ps.y -= 8;
+  if (keys['ArrowDown']) ps.y += 8;
+  clampPaddle(ps);
+
+  aiError = aiError * 0.97 + (Math.random() - 0.5) * 3;
+  const aiCenter = ai.y + PH / 2;
+  const aiTarget = ball.y + aiError;
+  const diff = aiTarget - aiCenter;
+  const aiSpeed = ball.vx > 0 ? 1.8 : 1.0;
+  ai.y += Math.sign(diff) * Math.min(Math.abs(diff), aiSpeed);
+  clampPaddle(ai);
+
+  if (flashTimer > 0) { flashTimer--; }
+
+  ball.x += ball.vx;
+  ball.y += ball.vy;
+
+  if (ball.y - BR < 0) { ball.y = BR; ball.vy = Math.abs(ball.vy); }
+  if (ball.y + BR > H) { ball.y = H - BR; ball.vy = -Math.abs(ball.vy); }
+
+  // Player paddle (left)
+  if (ball.vx < 0 && ball.x - BR <= 30 + PW && ball.x - BR >= 26 && ball.y >= ps.y && ball.y <= ps.y + PH) {
+    const rel = (ball.y - (ps.y + PH / 2)) / (PH / 2);
+    const angle = rel * 60 * Math.PI / 180;
+    ball.speed = Math.min(ball.speed * 1.06, 12);
+    ball.vx = Math.abs(Math.cos(angle)) * ball.speed;
+    ball.vy = Math.sin(angle) * ball.speed;
+    ball.x = 30 + PW + BR;
+  }
+
+  // AI paddle (right)
+  if (ball.vx > 0 && ball.x + BR >= W - 30 - PW && ball.x + BR <= W - 26 && ball.y >= ai.y && ball.y <= ai.y + PH) {
+    const rel = (ball.y - (ai.y + PH / 2)) / (PH / 2);
+    const angle = rel * 60 * Math.PI / 180;
+    ball.speed = Math.min(ball.speed * 1.06, 12);
+    ball.vx = -Math.abs(Math.cos(angle)) * ball.speed;
+    ball.vy = Math.sin(angle) * ball.speed;
+    ball.x = W - 30 - PW - BR;
+  }
+
+  if (ball.x + BR < 0) {
+    aScore++;
+    flashSide = 'right'; flashTimer = 18;
+    if (aScore >= WIN_SCORE) { state = 'over'; return; }
+    ball = initBall(); resetTimer = 30;
+  }
+  if (ball.x - BR > W) {
+    pScore++;
+    flashSide = 'left'; flashTimer = 18;
+    if (pScore >= WIN_SCORE) { state = 'over'; return; }
+    ball = initBall(); resetTimer = 30;
+  }
+}
+
+function draw() {
+  cx.fillStyle = '#0a0a0a';
+  cx.fillRect(0, 0, W, H);
+
+  if (flashTimer > 0) {
+    const alpha = (flashTimer / 18) * 0.25;
+    cx.fillStyle = flashSide === 'left'
+      ? `rgba(0, 229, 255, ${alpha})`
+      : `rgba(255, 0, 200, ${alpha})`;
+    cx.fillRect(flashSide === 'left' ? 0 : W / 2, 0, W / 2, H);
+  }
+
+  cx.setLineDash([8, 12]);
+  cx.strokeStyle = 'rgba(255,255,255,0.15)';
+  cx.lineWidth = 2;
+  cx.beginPath(); cx.moveTo(W / 2, 0); cx.lineTo(W / 2, H); cx.stroke();
+  cx.setLineDash([]);
+
+  cx.font = 'bold 36px monospace';
+  cx.textAlign = 'right';
+  cx.fillStyle = 'rgba(0,229,255,0.8)';
+  cx.fillText(pScore, W / 2 - 24, 48);
+  cx.textAlign = 'left';
+  cx.fillStyle = 'rgba(255,0,200,0.8)';
+  cx.fillText(aScore, W / 2 + 24, 48);
+
+  cx.fillStyle = '#00e5ff';
+  cx.fillRect(30, ps.y, PW, PH);
+
+  cx.fillStyle = '#ff00c8';
+  cx.fillRect(W - 30 - PW, ai.y, PW, PH);
+
+  cx.shadowBlur = 10;
+  cx.shadowColor = 'white';
+  cx.fillStyle = 'white';
+  cx.beginPath();
+  cx.arc(ball.x, ball.y, BR, 0, Math.PI * 2);
+  cx.fill();
+  cx.shadowBlur = 0;
+
+  if (paused && state === 'playing') {
+    cx.fillStyle = 'rgba(0,0,0,0.55)';
+    cx.fillRect(0, 0, W, H);
+    cx.fillStyle = 'white';
+    cx.font = 'bold 28px monospace';
+    cx.textAlign = 'center';
+    cx.fillText('PAUSED', W / 2, H / 2);
+    cx.font = '14px monospace';
+    cx.fillStyle = 'rgba(255,255,255,0.5)';
+    cx.fillText('P or Esc to resume', W / 2, H / 2 + 28);
+  }
+
+  if (state === 'over') {
+    const won = pScore >= WIN_SCORE;
+    cx.fillStyle = 'rgba(0,0,0,0.65)';
+    cx.fillRect(0, 0, W, H);
+    cx.textAlign = 'center';
+    cx.font = 'bold 32px monospace';
+    cx.fillStyle = won ? '#00e5ff' : '#ff00c8';
+    cx.fillText(won ? 'YOU WIN' : 'AI WINS', W / 2, H / 2 - 16);
+    cx.font = '15px monospace';
+    cx.fillStyle = 'rgba(255,255,255,0.55)';
+    cx.fillText('Space to play again', W / 2, H / 2 + 20);
+  }
+}
+
+function loop() {
+  update();
+  draw();
+  requestAnimationFrame(loop);
+}
+loop();
+</script>
+</body>
+</html>
